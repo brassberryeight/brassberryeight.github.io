@@ -1,15 +1,25 @@
 {
-  "version": "2.7.9",
+  "version": "2.8.0",
   "notes": [
-    "FDs: a matured FD can now be marked Closed (paid out) or Renewed. Closed and renewed FDs no longer count in net worth or any total, and stay listed on the FDs screen under 'Closed / renewed'.",
-    "FD renewal: one tap on 'Add renewed FD' opens a new FD with the same bank, folder and nominee, principal = the old maturity value and start date = the old maturity date.",
-    "Reports › New listings: stocks you hold that listed in the last 12 months, with listing date, approximate listing price (first month close), current price, 1-month return, return since listing and your return.",
-    "New 'Not trading' list (Reports, Menu and the side menu): held stocks with no price found, no trade for 90 days, or zero volume for 3 months, with the reason for each. You can move them into a 'Not trading' sub-folder (with Undo) or set your own value per share.",
-    "Themes: new Themes section (Menu › Themes and the top of Settings) with preview tiles for Default, Mint and Midnight; tap to apply. Mint: light fintech look with mint-to-teal cards and a charcoal top bar. Midnight: navy side menu and panels, green cards, orange chips and colour icon tiles. Each theme changes cards, fonts, buttons, side menu and icons.",
-    "Optional side panel with 5 shortcuts (Menu › Side panel, off by default). Fill a slot with '+', or tap the pin next to a menu item; long-press a slot to replace or remove it.",
-    "Folder rows coloured green/red by return: on Home, each folder and person row is tinted by its overall return (Heat data style)."
+    "Themes now has its own place: a 'Themes' entry (marked NEW) in the side menu, a Themes button in the bottom bar, a Themes quick tile, and 'All themes' at the top of Settings. The screen shows a preview tile for every theme kit; tap one to apply it.",
+    "Two new full theme kits: Atom (charcoal top band and balance card, white rounded cards, mint-to-teal buttons, outline icons, Poppins font) and Gadget (deep navy panels, white cards, green buttons, orange and purple icon chips, pill-shaped inputs, Montserrat font). The fonts are built into the app, so they work offline.",
+    "New + button on every screen: tap it for Add stock, Add mutual fund, Add FD, Other asset (PPF, EPF, NPS, gold, bonds, property, crypto) or Import statement. It sits above the bottom bar and follows the theme.",
+    "FDs: a matured FD is never closed by itself any more. It stays in net worth and every total at its maturity value, marked 'Matured – not redeemed', until you mark it Redeemed (paid out) or Renewed. 'Closed (paid out)' is now called 'Redeemed'.",
+    "FD receipt scan: amounts are read from the same row as 'Maturity Amount' (INR / Rs / ₹, commas, decimals). Years, dates, PIN codes, phone, account and FD numbers are no longer taken as amounts, so a receipt no longer fills 2027 as the maturity amount. When no principal is printed it is worked out from the maturity amount, rate and tenure (quarterly compounding).",
+    "Fix: today's profit could show lakhs too much. A missing previous close (saved as empty) was read as 0, so the whole value of a stock or fund counted as today's gain. Today's change now counts only qty × (price − previous close) from today's quotes; stale quotes, old NAVs, FDs, PPF, EPF and property add nothing, and any single holding moving more than 25% in a day is left out and flagged."
   ],
   "history": [
+    {
+      "version": "2.8.0",
+      "notes": [
+        "Themes now has its own place: a 'Themes' entry (marked NEW) in the side menu, a Themes button in the bottom bar, a Themes quick tile, and 'All themes' at the top of Settings. The screen shows a preview tile for every theme kit; tap one to apply it.",
+        "Two new full theme kits: Atom (charcoal top band and balance card, white rounded cards, mint-to-teal buttons, outline icons, Poppins font) and Gadget (deep navy panels, white cards, green buttons, orange and purple icon chips, pill-shaped inputs, Montserrat font). The fonts are built into the app, so they work offline.",
+        "New + button on every screen: tap it for Add stock, Add mutual fund, Add FD, Other asset (PPF, EPF, NPS, gold, bonds, property, crypto) or Import statement. It sits above the bottom bar and follows the theme.",
+        "FDs: a matured FD is never closed by itself any more. It stays in net worth and every total at its maturity value, marked 'Matured – not redeemed', until you mark it Redeemed (paid out) or Renewed. 'Closed (paid out)' is now called 'Redeemed'.",
+        "FD receipt scan: amounts are read from the same row as 'Maturity Amount' (INR / Rs / ₹, commas, decimals). Years, dates, PIN codes, phone, account and FD numbers are no longer taken as amounts, so a receipt no longer fills 2027 as the maturity amount. When no principal is printed it is worked out from the maturity amount, rate and tenure (quarterly compounding).",
+        "Fix: today's profit could show lakhs too much. A missing previous close (saved as empty) was read as 0, so the whole value of a stock or fund counted as today's gain. Today's change now counts only qty × (price − previous close) from today's quotes; stale quotes, old NAVs, FDs, PPF, EPF and property add nothing, and any single holding moving more than 25% in a day is left out and flagged."
+      ]
+    },
     {
       "version": "2.7.9",
       "notes": [

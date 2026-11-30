@@ -6,7 +6,7 @@
   var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
   var UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
   var STATE_KEY = 'fp_state_v1', CACHE_KEY = 'fp_cache_v1';
-  var APP_VERSION = '2.7.9';
+  var APP_VERSION = '2.8.0';
   var Bridge = window.AndroidBridge || null;
   // Web build: no native bridge, so HTTP goes through js/net.js (CORS relays, queue, cache)
   var WEB = !(Bridge && Bridge.httpGet) && !!window.WebNet;
@@ -128,7 +128,8 @@
   function applySparkQuote(s, q) {
     var old = CACHE.quotes[s] || {};
     var np = Object.assign({}, q, { ts: Date.now(), src: 'yahoo' });
-    if (np.prevClose === undefined || np.prevClose === null) np.prevClose = old.prevClose;
+    // 2.8.0: carry an older previous close over only from a quote of the same IST trading day (never from yesterday's quote)
+    if (!(typeof np.prevClose === 'number' && np.prevClose > 0)) np.prevClose = (old.time && np.time && istDayKey(old.time) === istDayKey(np.time) && old.prevClose > 0) ? old.prevClose : NaN;
     if ((old.src === 'nse' || old.src === 'bse') && old.time >= (np.time || 0) && isFinite(old.price)) {
       // keep the fresher exchange price; take only the extra market data from Yahoo
       np.price = old.price; np.time = old.time; np.src = old.src; np.ts = old.ts; np.exCode = old.exCode; np.via = old.via;
@@ -176,10 +177,19 @@
       var n = C.parseMfLatest(t); n.ts = Date.now(); CACHE.navs[code] = n; return n;
     });
   }
+  // 2.8.0: AMFI has no previous NAV; use the cached one only when it is the NAV of the trading day just before (within 5 days)
+  function amfiPrevNav(old, cur) {
+    if (!old || !(old.nav > 0)) return NaN;
+    var ko = C.navDayKey(old.date), kn = C.navDayKey(cur.date);
+    if (!ko || !kn) return NaN;
+    if (ko === kn) return old.prevNav > 0 ? old.prevNav : NaN;
+    var gap = (Date.parse(kn) - Date.parse(ko)) / 86400000;
+    return gap > 0 && gap <= 5 ? old.nav : NaN;
+  }
   function fetchAmfi(codes) {
     return httpGet('https://www.amfiindia.com/spages/NAVAll.txt').then(function (t) {
       var m = C.parseAmfiNav(t, codes);
-      Object.keys(m).forEach(function (c) { m[c].ts = Date.now(); m[c].prevNav = CACHE.navs[c] && CACHE.navs[c].date !== m[c].date ? CACHE.navs[c].nav : (CACHE.navs[c] ? CACHE.navs[c].prevNav : NaN); CACHE.navs[c] = m[c]; });
+      Object.keys(m).forEach(function (c) { m[c].ts = Date.now(); m[c].prevNav = amfiPrevNav(CACHE.navs[c], m[c]); CACHE.navs[c] = m[c]; });
       return m;
     });
   }
@@ -231,7 +241,8 @@
   function applyExchangeQuote(ys, q) {
     var old = CACHE.quotes[ys] || {};
     var nq = Object.assign({}, old, { price: q.price, time: q.time, src: q.src, ts: Date.now(), exCode: q.exCode || old.exCode, via: q.via || '' });
-    if (isFinite(q.prevClose)) nq.prevClose = q.prevClose;
+    if (typeof q.prevClose === 'number' && q.prevClose > 0) nq.prevClose = q.prevClose;
+    else if (!(old.time && q.time && istDayKey(old.time) === istDayKey(q.time))) nq.prevClose = NaN; // 2.8.0: no stale previous close
     if (isFinite(q.dayHigh)) { nq.dayHigh = q.dayHigh; nq.dayLow = q.dayLow; }
     if (isFinite(q.high52)) { nq.high52 = q.high52; nq.low52 = q.low52; }
     if (!nq.name && q.name) nq.name = q.name;
@@ -486,7 +497,11 @@
     ['mocha', 'Mocha', true, '#1c1714', ['#1c1714', '#e0a458', '#c97b4a']],
     // 2.7.9: light fintech mint (charcoal top, mint-to-teal cards) and dark navy with green accent + orange chips
     ['mint', 'Mint', false, '#1f2229', ['#f5f7f8', '#3ee0a1', '#16b8a6']],
-    ['navy', 'Midnight', false, '#f3f4f8', ['#f3f4f8', '#13223a', '#1fb07a']]
+    ['navy', 'Midnight', false, '#f3f4f8', ['#f3f4f8', '#13223a', '#1fb07a']],
+    // 2.8.0: Atom (fintech kit: charcoal header band, white rounded cards, mint-to-teal accents, Poppins) and
+    // Gadget (shop kit: deep navy panels, white cards, green buttons, orange / purple icon chips, pill inputs, Montserrat)
+    ['atom', 'Atom', false, '#1c1d21', ['#f2f4f5', '#2fd6a0', '#13b3a4']],
+    ['gadget', 'Gadget', false, '#ffffff', ['#f4f5f9', '#0f1f3d', '#1aa37a']]
   ];
   var FX3D = ['neon3d', 'dialglow', 'lav3d'];
   function themeInfo(id) { return THEMES.filter(function (t) { return t[0] === id; })[0] || THEMES[0]; }
@@ -504,11 +519,12 @@
     try { localStorage.setItem('fp_ui_hint', JSON.stringify({ dark: document.documentElement.classList.contains('dark'), theme: document.documentElement.getAttribute('data-theme') || '', layout: cur })); } catch (e) { }
     if (cur !== 'grid' && isWide()) closeDrawer();
     syncBottomNav();
+    setTimeout(measureBottomNav, 60);
   }
   function syncBottomNav() {
     $$('#bottomNav [data-bn]').forEach(function (b) { var on = b.getAttribute('data-bn') === tab; b.classList.toggle('on', on); if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
   }
-  var QUICK_TILES = [['stocks', '📈', 'Stocks'], ['mfs', '🧺', 'Mutual funds'], ['fds', '🏦', 'FDs'], ['holdings', '🗂️', 'All holdings'], ['reports', '📊', 'Reports'], ['analysis', '🧭', 'Analysis'], ['family', '👪', 'Family'], ['profiles', '🪪', 'Profiles'], ['docs', '📁', 'Documents'], ['news', '📰', 'News'], ['import', '⬇️', 'Import'], ['apikeys', '🔑', 'API keys'], ['settings', '⚙️', 'Settings']];
+  var QUICK_TILES = [['stocks', '📈', 'Stocks'], ['mfs', '🧺', 'Mutual funds'], ['fds', '🏦', 'FDs'], ['themes', '🎨', 'Themes'], ['holdings', '🗂️', 'All holdings'], ['reports', '📊', 'Reports'], ['analysis', '🧭', 'Analysis'], ['family', '👪', 'Family'], ['profiles', '🪪', 'Profiles'], ['docs', '📁', 'Documents'], ['news', '📰', 'News'], ['import', '⬇️', 'Import'], ['apikeys', '🔑', 'API keys'], ['settings', '⚙️', 'Settings']];
   function quickTilesHtml() {
     return '<div class="qtiles span2">' + QUICK_TILES.map(function (q) { return '<button type="button" class="qtile" data-qt="' + q[0] + '"><span class="qi">' + q[1] + '</span><span>' + esc(q[2]) + '</span></button>'; }).join('') + '</div>';
   }
@@ -533,6 +549,7 @@
     if (!meta) { meta = document.createElement('meta'); meta.name = 'theme-color'; document.head.appendChild(meta); }
     meta.setAttribute('content', ti[3] || (dark ? '#0d1017' : '#f4f6fb'));
     if (S) try { localStorage.setItem('fp_ui_hint', JSON.stringify({ dark: dark, theme: document.documentElement.getAttribute('data-theme') || '', layout: layoutName() })); } catch (e) { }
+    setTimeout(measureBottomNav, 60); // icon tiles make the bottom bar taller in some themes
   }
   function ctx() { return { quotes: CACHE.quotes, navs: CACHE.navs }; }
   function member(id) { return S.members.filter(function (m) { return m.id === id; })[0]; }
@@ -542,7 +559,7 @@
   var CLASS_ICON = { stock: '📈', mf: '🧺', fd: '🏦', ppf: '🛡️', epf: '🏢', nps: '👴', gold: '🪙', bond: '📜', realestate: '🏠', crypto: '₿', other: '💼' };
 
   function updateHeader() {
-    var titles = { dashboard: 'Dugar Portfolio', stocks: 'Stocks', mfs: 'Mutual funds', fds: 'Fixed deposits', holdings: 'Holdings', reports: 'Reports', news: 'News', import: 'Import', settings: 'Settings', family: 'Family', analysis: 'Analysis', profiles: 'Profiles', docs: 'Documents', apikeys: 'API keys & live data' };
+    var titles = { dashboard: 'Dugar Portfolio', stocks: 'Stocks', mfs: 'Mutual funds', fds: 'Fixed deposits', holdings: 'Holdings', reports: 'Reports', news: 'News', import: 'Import', settings: 'Settings', family: 'Family', analysis: 'Analysis', profiles: 'Profiles', docs: 'Documents', apikeys: 'API keys & live data', themes: 'Themes' };
     $('#tbTitle').textContent = titles[tab] || 'Dugar Portfolio';
     var tbs = $('#tbSub'); if (tbs) tbs.hidden = tab !== 'dashboard';
     document.body.classList.toggle('on-home', tab === 'dashboard');
@@ -570,7 +587,9 @@
     else if (tab === 'profiles') renderProfiles(main);
     else if (tab === 'docs') renderDocs(main);
     else if (tab === 'apikeys') renderApiKeys(main);
+    else if (tab === 'themes') renderThemesTab(main);
     else renderSettings(main);
+    syncFab();
     if (keepScroll) window.scrollTo(0, y); else window.scrollTo(0, 0);
     var top = sheetStack[sheetStack.length - 1];
     if (top && top.refresh) top.refresh();
@@ -769,7 +788,7 @@
     h += '<div class="big">' + C.fmtINR(t.value, 0) + '</div>';
     h += '<div class="grid3"><div><small>Invested</small><b>' + C.fmtShort(t.invested) + '</b></div>';
     h += '<div><small>Total P&amp;L</small><b>' + sgn(t.pnl, C.fmtShort) + '</b><small>' + C.fmtPct(t.pnlPct) + '</small></div>';
-    h += '<div><small>Today</small><b>' + sgn(t.dayChange, C.fmtShort) + '</b><small>' + C.fmtPct(t.dayChangePct) + '</small></div></div>';
+    h += '<div><small>Today</small><b>' + sgn(t.dayChange, C.fmtShort) + '</b><small>' + C.fmtPct(t.dayChangePct) + '</small>' + (t.dayFlagged ? '<small class="day-flag" title="' + esc('Left out of today: ' + t.dayFlags.slice(0, 8).join(', ') + ' (day move over 25% of value: price data looks wrong)') + '">⚠ ' + t.dayFlagged + ' left out</small>' : '') + '</div></div>';
     (function () { var sp = classSplit(t), parts = [['stock', 'Stocks'], ['mf', 'MF'], ['fd', 'FD'], ['other', 'Other']].filter(function (k) { return Math.abs(sp[k[0]]) >= 1; }); if (parts.length > 1) h += '<div class="nw-split">' + parts.map(function (k) { return '<div><small>' + k[1] + '</small><b>' + C.fmtShort(sp[k[0]]) + '</b></div>'; }).join('') + '</div>'; })();
     if (S.holdings.length) h += '<div class="ret-lbl">Returns · ' + esc(isScoped() ? scopeName() : 'whole family') + '</div>' + heroReturnsHtml(t.rows);
     h += '<div class="hero-status">' + priceStatusHtml(t) + '</div></div>';
@@ -855,7 +874,7 @@
     var maturedFds = t.rows.filter(function (r) { return r.type === 'fd' && r.m.fd && r.m.fd.matured; });
     if (fds.length || maturedFds.length) {
       h += '<div class="card"><h3>Fixed deposits</h3>';
-      maturedFds.forEach(function (r) { h += '<div class="list-item" data-id="' + r.id + '"><div class="grow"><div class="li-title">' + esc(r.name) + ' <span class="badge">MATURED</span></div><div class="li-sub">' + esc(r.member) + ' · ' + C.fmtDate(r.m.fd.maturityDate) + '</div></div><div class="li-right"><b>' + C.fmtINR(r.m.fd.maturity, 0) + '</b></div></div>'; });
+      maturedFds.forEach(function (r) { h += '<div class="list-item" data-id="' + r.id + '"><div class="grow"><div class="li-title">' + esc(r.name) + ' <span class="badge warn fd-unred">Matured – not redeemed</span></div><div class="li-sub">' + esc(r.member) + ' · ' + C.fmtDate(r.m.fd.maturityDate) + '</div></div><div class="li-right"><b>' + C.fmtINR(r.m.fd.maturity, 0) + '</b></div></div>'; });
       fds.forEach(function (r) { h += '<div class="list-item" data-id="' + r.id + '"><div class="grow"><div class="li-title">' + esc(r.name) + '</div><div class="li-sub">' + esc(r.member) + ' · matures in ' + r.m.fd.daysLeft + ' days</div></div><div class="li-right"><b>' + C.fmtINR(r.m.fd.maturity, 0) + '</b><span class="muted">' + C.fmtDate(r.m.fd.maturityDate) + '</span></div></div>'; });
       h += '</div>';
     }
@@ -1685,7 +1704,6 @@
       }
     }
     if (!comb && holdFilter.cls !== 'dead') h += deadSectionHtml(deadRows);
-    h += '<button class="fab" data-act="add">+</button>';
     el.innerHTML = h;
     bindTables(el, function () { again(); });
     bindCommon(el);
@@ -1820,6 +1838,7 @@
   function canGoBack() { return true; }
   window.__onBack = function () {
     if (appLocked) return true; // the lock screen cannot be dismissed with back
+    if (document.body.classList.contains('fab-open')) { fabOpen(false); return true; }
     if (sheetStack.length) { closeTop(); return true; }
     if (document.body.classList.contains('drawer-open')) { closeDrawer(); return true; }
     if (isScoped() && (tab === 'dashboard' || tab === 'holdings' || tab === 'stocks' || tab === 'mfs' || tab === 'fds' || tab === 'reports' || tab === 'analysis')) { setScope('', ''); return true; }
@@ -2170,7 +2189,7 @@
         var m = r.m;
         var x = '<div class="card"><div class="row between"><div><div class="muted small">' + esc(ys) + ' · ' + esc(h.exchange || 'NSE') + (h.position === 'short' ? ' · <span class="badge short">SHORT</span>' : '') + '</div>';
         x += '<div style="font-size:28px;font-weight:800;margin-top:4px">' + (m.hasPrice ? C.fmtINR(m.price) : '—') + '</div>';
-        if (q) x += '<div class="' + cls(q.price - q.prevClose) + '" style="font-weight:600">' + sgn(q.price - q.prevClose, function (v) { return C.fmtNum(v, 2); }) + ' (' + C.fmtPct((q.price - q.prevClose) / q.prevClose * 100) + ') today</div>';
+        if (q && q.prevClose > 0 && q.price > 0) x += '<div class="' + cls(q.price - q.prevClose) + '" style="font-weight:600">' + sgn(q.price - q.prevClose, function (v) { return C.fmtNum(v, 2); }) + ' (' + C.fmtPct((q.price - q.prevClose) / q.prevClose * 100) + ') today</div>';
         x += '<div class="psrc">' + (q ? srcTag(q) + (q.src === 'yahoo' || !q.src ? ' <span class="muted">Yahoo Finance may be delayed ~15 min</span>' : '') + (q.stale ? ' · <span class="warn-t">last known (refresh failed)</span>' : '') : '<span class="warn-t">No price yet: valued at cost</span>') + '</div>';
         x += '<div class="psrc" id="bseLive"><button class="btn sm ghost" id="bseBtn" type="button">⚡ Get live ' + (isBseScrip(h) || !nseAvailable() ? 'BSE' : 'NSE / BSE') + ' price now</button></div>';
         x += '</div></div>';
@@ -2360,9 +2379,9 @@
         if (!isNew) {
           // 2.7.9: a matured FD that was paid out or renewed stops counting in net worth
           var fdMd = C.fdValue(h).maturityDate;
-          x += '<div class="grid2">' + fld('Status', '<select id="f_fdst">' + [['', 'Active'], ['closed', 'Closed (paid out)'], ['renewed', 'Renewed']].map(function (o) { return '<option value="' + o[0] + '"' + ((h.fdStatus || '') === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select>') +
-            fld('Closed / renewed on', inp('f_cdate', h.closedDate || (fdMd ? isoDay(fdMd) : ''), 'date')) + '</div>';
-          x += '<p class="hint" style="margin-top:-6px">Closed and renewed FDs are kept on the FDs screen under “Closed / renewed” but no longer count in net worth or any total.</p>';
+          x += '<div class="grid2">' + fld('Status', '<select id="f_fdst">' + [['', 'Active (matured FDs stay active until redeemed)'], ['closed', 'Redeemed (paid out)'], ['renewed', 'Renewed']].map(function (o) { return '<option value="' + o[0] + '"' + ((h.fdStatus || '') === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select>') +
+            fld('Redeemed / renewed on', inp('f_cdate', h.closedDate || (fdMd ? isoDay(fdMd) : ''), 'date')) + '</div>';
+          x += '<p class="hint" style="margin-top:-6px">A matured FD stays in net worth (at its maturity value) until you mark it Redeemed or Renewed. Redeemed and renewed FDs are kept on the FDs screen under “Redeemed / renewed” but no longer count in net worth or any total.</p>';
         }
         if (h.renewedFrom) x += '<p class="hint">Renewal of an earlier FD: principal = its maturity value, start = its maturity date. Check the new rate and tenure.</p>';
         x += '<div class="row between toggle-row"><div><b>Maturity reminder</b><div class="hint">Dashboard alert' + ' and notification before it matures</div></div><label class="switch"><input type="checkbox" id="f_rem"' + (h.remind !== false ? ' checked' : '') + '><span></span></label></div>';
@@ -2855,7 +2874,7 @@
       ['install', '⬇', 'Install app', isStandalone() ? 'Installed' : 'Phone home screen or PC app'],
       ['about', 'ℹ️', 'About', 'Dugar Portfolio ' + APP_VERSION]
     ];
-    var x = '<div class="card set-themes"><div class="row between"><h3 style="margin:0">🎨 Themes</h3><button type="button" class="btn sm ghost" id="setThMore">More…</button></div><div class="mt">' + themesPickerHtml() + '</div></div>';
+    var x = '<div class="card set-themes"><div class="row between"><h3 style="margin:0">🎨 Themes</h3><button type="button" class="btn sm ghost" id="setThMore">All themes ›</button></div><div class="mt">' + themesPickerHtml() + '</div></div>';
     x += '<div class="card menu-list">' + rows.map(function (r) {
       var pd = SET_DEST[r[0]];
       return '<button type="button" class="menu-row" data-set="' + r[0] + '"><span class="mr-ic">' + r[1] + '</span><span class="grow"><b>' + esc(r[2]) + '</b><small>' + esc(r[3]) + '</small></span>' + (pd ? pinHtml(pd) : '') + '<span class="muted">›</span></button>';
@@ -2865,7 +2884,7 @@
     el.innerHTML = x;
     bindPins(el);
     bindThemesPicker(el, function () { render(true); });
-    $('#setThMore', el).onclick = function () { openAppearance(); };
+    $('#setThMore', el).onclick = function () { setTab('themes'); };
     $$('[data-set]', el).forEach(function (b) {
       b.onclick = function () {
         var k = b.getAttribute('data-set');
@@ -2906,7 +2925,7 @@
         x += '<div class="field"><label>Colour theme</label><div class="theme-grid" id="themeSeg">' + THEMES.map(function (t) {
           var sw = t[4];
           return '<button type="button" data-v="' + t[0] + '" class="theme-opt' + (cur === t[0] ? ' on' : '') + '"><span class="th-prev" style="background:' + sw[0] + '"><i style="background:linear-gradient(135deg,' + sw[1] + ',' + sw[2] + ')"></i></span><span>' + esc(t[1]) + '</span></button>';
-        }).join('') + '</div><div class="hint">New in 2.7.9: <b>Mint</b> (light, mint-to-teal cards, charcoal top bar) and <b>Midnight</b> (navy side menu and panels, green cards, orange chips); also in Menu › Themes. 2.7: <b>Neon 3D Dark</b>, <b>Dial Glow</b> and <b>Lavender 3D</b> — soft 3D cards with depth, glowing rings for allocation %, gradient charts, on every screen. 2.6: Neon pulse, Midnight dial, Violet night, Soft indigo. “Classic” keeps the original look (light or dark with your phone). Saved on this device.</div></div>';
+        }).join('') + '</div><div class="hint">New in 2.8.0: <b>Atom</b> (charcoal top, white rounded cards, mint-to-teal buttons) and <b>Gadget</b> (navy panels, green buttons, orange / purple icon chips); all theme kits are in Menu › Themes. 2.7.9: <b>Mint</b> (light, mint-to-teal cards, charcoal top bar) and <b>Midnight</b> (navy side menu and panels, green cards, orange chips); also in Menu › Themes. 2.7: <b>Neon 3D Dark</b>, <b>Dial Glow</b> and <b>Lavender 3D</b> — soft 3D cards with depth, glowing rings for allocation %, gradient charts, on every screen. 2.6: Neon pulse, Midnight dial, Violet night, Soft indigo. “Classic” keeps the original look (light or dark with your phone). Saved on this device.</div></div>';
         x += '<div class="field"><label>Back button</label><div class="card soft yn-note">🚪 Back closes popups and returns to the previous screen. On the Home dashboard it always asks <b>“Exit Dugar Portfolio?”</b> with <b>Yes</b> / <b>No</b> (also in the installed app). Menu › Exit app asks the same.</div></div>';
         var ds = S.settings.dataStyle === 'column' ? 'column' : 'heat';
         x += '<div class="field"><label>Data style (whole app)</label><div class="style-pick" id="dsSeg"><button type="button" data-v="heat" class="opt-card ds-opt' + (ds === 'heat' ? ' on' : '') + '"><span class="ds-prev ds-heat"><i></i><i></i><i></i><i></i><i></i></span><b>🔥 Heat</b><small>Heatmap tiles and cells coloured by % change</small></button><button type="button" data-v="column" class="opt-card ds-opt' + (ds === 'column' ? ' on' : '') + '"><span class="ds-prev ds-col"><i></i><i></i><i></i><i></i><i></i></span><b>📊 Column</b><small>Column / bar charts and plain columnar tables</small></button></div><div class="hint">Every screen follows this: dashboard, holdings, stocks, sectors, indices, advances / declines, family, and single person or folder views. A toggle on a screen changes only that screen until you reopen the app.</div></div>';
@@ -4320,100 +4339,8 @@
     return imageToCanvas(file).then(function (c) { return ocrCanvas(c, function (p) { onStatus('Scanning photo · ' + p + '%'); }); });
   }
 
-  // ---------------- FD receipt parsing ----------------
-  var MONTHS = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, sept: 8, oct: 9, nov: 10, dec: 11 };
-  var DATE_RE = /(\d{1,2})[\/\-. ](\d{1,2}|jan|feb|mar|apr|may|jun|jul|aug|sept?|oct|nov|dec)[a-z]*[\/\-., ]+(\d{4}|\d{2})\b|\b(\d{4})-(\d{2})-(\d{2})\b/ig;
-  function mkDate(d, m, y) {
-    y = +y; if (y < 100) y += 2000;
-    var mm = isNaN(+m) ? MONTHS[String(m).toLowerCase().slice(0, 4)] : (+m - 1);
-    if (mm === undefined) mm = MONTHS[String(m).toLowerCase().slice(0, 3)];
-    if (mm === undefined || mm < 0 || mm > 11 || +d < 1 || +d > 31 || y < 1990 || y > 2100) return null;
-    return new Date(y, mm, +d);
-  }
-  function allDates(s) {
-    var out = [], m; DATE_RE.lastIndex = 0;
-    while ((m = DATE_RE.exec(s))) { var d = m[4] ? mkDate(m[6], m[5], m[4]) : mkDate(m[1], m[2], m[3]); if (d) out.push({ d: d, i: m.index }); }
-    return out;
-  }
-  function dateAfter(s, labelRe) {
-    var m = labelRe.exec(s); if (!m) return null;
-    var tail = s.slice(m.index + m[0].length, m.index + m[0].length + 40);
-    var ds = allDates(tail); return ds.length ? ds[0].d : null;
-  }
-  function amountAfter(s, labelRe) {
-    var m = labelRe.exec(s); if (!m) return NaN;
-    var tail = s.slice(m.index + m[0].length, m.index + m[0].length + 45);
-    var a = tail.match(/(?:rs\.?|inr|₹|`)?\s*([\d,]{3,}(?:\.\d{1,2})?)/i);
-    return a ? parseFloat(a[1].replace(/,/g, '')) : NaN;
-  }
-  var BANKS = ['State Bank of India', 'SBI', 'HDFC Bank', 'ICICI Bank', 'Axis Bank', 'Kotak Mahindra Bank', 'Punjab National Bank', 'PNB', 'Bank of Baroda', 'Canara Bank', 'Union Bank of India', 'Bank of India', 'IndusInd Bank', 'Yes Bank', 'IDFC First Bank', 'IDBI Bank', 'Federal Bank', 'Indian Bank', 'Indian Overseas Bank', 'Central Bank of India', 'UCO Bank', 'Bank of Maharashtra', 'Punjab & Sind Bank', 'AU Small Finance Bank', 'Equitas Small Finance Bank', 'Ujjivan Small Finance Bank', 'Suryoday Small Finance Bank', 'Utkarsh Small Finance Bank', 'Jana Small Finance Bank', 'RBL Bank', 'Bandhan Bank', 'DCB Bank', 'Karur Vysya Bank', 'South Indian Bank', 'City Union Bank', 'Karnataka Bank', 'Tamilnad Mercantile Bank', 'Saraswat Bank', 'Cosmos Bank', 'TJSB', 'SVC Bank', 'Kalupur Commercial Co-operative Bank', 'Ahmedabad Mercantile Co-operative Bank', 'Nutan Nagarik Sahakari Bank', 'Ahmedabad District Co-operative Bank', 'Gujarat State Co-operative Bank', 'Post Office', 'India Post', 'Bajaj Finance', 'Shriram Finance', 'Mahindra Finance', 'LIC Housing Finance', 'PNB Housing Finance', 'Sundaram Finance', 'ICICI Home Finance', 'HDFC Ltd'];
-  function parseFdText(raw) {
-    var s = String(raw || '').replace(/\r/g, '').replace(/[ \t]+/g, ' ');
-    var flat = s.replace(/\n/g, ' ');
-    var r = { raw: s };
-    var low = flat.toLowerCase();
-    for (var i = 0; i < BANKS.length; i++) { var b = BANKS[i]; var re = new RegExp('\\b' + b.replace(/[.*+?^${}()|[\]\\&]/g, function (c) { return c === '&' ? '(?:&|and)' : '\\' + c; }) + '\\b', 'i'); if (re.test(flat)) { r.bank = b === 'SBI' ? 'State Bank of India' : (b === 'PNB' ? 'Punjab National Bank' : b); break; } }
-    if (!r.bank) { var AL = [[/\bunion\s*bank\b|\bubin0?\d|\bvyom\b|\bdric[\s-]*dep/i, 'Union Bank of India'], [/\bsbin0?\d|\bstate\s*bank\b/i, 'State Bank of India'], [/\bbarb0?\d|\bbob\b/i, 'Bank of Baroda'], [/\bhdfc0?\d/i, 'HDFC Bank'], [/\bicic0?\d/i, 'ICICI Bank'], [/\bpunb0?\d/i, 'Punjab National Bank'], [/\bcnrb0?\d/i, 'Canara Bank'], [/\bkkbk0?\d/i, 'Kotak Mahindra Bank'], [/\butib0?\d/i, 'Axis Bank']];
-      for (var ai = 0; ai < AL.length; ai++) if (AL[ai][0].test(flat)) { r.bank = AL[ai][1]; break; }
-      if (!r.bank) { var gb = flat.match(/\b([A-Z][A-Za-z]{2,20}(?:\s+[A-Z][A-Za-z]{1,20}){0,2}\s+Bank(?:\s+of\s+[A-Z][a-z]+)?)\b/); if (gb && !/^(the|your|our|nominee|branch)\b/i.test(gb[1])) r.bank = gb[1]; } }
-    r.maturityAmount = amountAfter(flat, /(maturity\s*(amount|value|amt)|amount\s*(on|at|payable on)\s*maturity|maturity\s*proceeds)\s*(\(\s*(rs|inr|₹)\.?\s*\))?\s*[:\-]?/i);
-    var noMat = flat.replace(/(maturity\s*(amount|value|amt)|amount\s*(on|at|payable on)\s*maturity)[^\d]{0,25}[\d,]+(\.\d+)?/ig, ' ');
-    r.principal = amountAfter(noMat, /(principal(\s*amount)?|deposit\s*amount|amount\s*of\s*(the\s*)?deposit|deposit\s*amt|amount\s*deposited|investment\s*amount|fd\s*amount|term\s*deposit\s*amount|amount\s*\(?(rs|inr|₹)|\bamount)\s*(\(\s*(rs|inr|₹)\.?\s*\))?\s*[:\-]?/i);
-    var rm = flat.match(/(rate\s*of\s*interest|interest\s*rate|\broi\b|int\.?\s*rate|\brate)\s*(\(\s*%?\s*p\.?\s*a\.?\s*\))?\s*(%|p\.?a\.?)?\s*[:\-]?\s*(\d{1,2}(?:\.\d{1,3})?)\s*%?/i);
-    if (rm && +rm[4] > 0 && +rm[4] < 20) r.rate = +rm[4];
-    else { var pm = flat.match(/(\d{1,2}\.\d{1,3})\s*%/); if (pm && +pm[1] < 20) r.rate = +pm[1]; }
-    r.startDate = dateAfter(flat, /(date\s*of\s*(deposit|issue|opening|investment)|deposit\s*date|start\s*date|value\s*date|opening\s*date|issue\s*date|booking\s*date|effective\s*date|period\s*from|\bfrom\b)/i);
-    r.maturityDate = dateAfter(flat, /(maturity\s*date|date\s*of\s*maturity|due\s*date|matur(es|ing|ity)\s*on|period\s*to|\bto\b)/i);
-    var ds = allDates(flat).map(function (x) { return x.d; }).sort(function (a, b) { return a - b; });
-    if (!r.startDate && ds.length >= 2) r.startDate = ds[0];
-    if (!r.maturityDate && ds.length >= 2) r.maturityDate = ds[ds.length - 1];
-    if (r.startDate && r.maturityDate && r.maturityDate <= r.startDate) { if (ds.length >= 2) { r.startDate = ds[0]; r.maturityDate = ds[ds.length - 1]; } }
-    var tm = flat.match(/(?:period|tenure|term)\s*[:\-]?\s*(?:(\d{1,3})\s*(?:years?|yrs?|y)\b)?\s*(?:(\d{1,3})\s*(?:months?|mths?|m)\b)?\s*(?:(\d{1,4})\s*(?:days?|d)\b)?/i);
-    if (tm && (tm[1] || tm[2] || tm[3])) { r.tenureMonths = (+tm[1] || 0) * 12 + (+tm[2] || 0); r.tenureDays = +tm[3] || 0; }
-    var fm = flat.match(/(fdr?|deposit|term\s*deposit|account|a\/c|receipt|certificate|td)\s*(no|number|num|#)\.?\s*[:\-]?\s*([A-Z0-9][A-Z0-9\-\/]{4,24})/i);
-    if (fm) r.fdNo = fm[3];
-    if (/monthly\s*(compound|interest\s*compound)/i.test(flat)) r.compounding = 'monthly';
-    else if (/half[\s-]*yearly/i.test(flat)) r.compounding = 'half-yearly';
-    else if (/(simple\s*interest|interest\s*pay\s*out|payout|non[\s-]*cumulative)/i.test(flat)) r.compounding = 'simple';
-    else if (/(yearly|annual)\s*compound/i.test(flat)) r.compounding = 'yearly';
-    else if (/quarter/i.test(flat)) r.compounding = 'quarterly';
-    var nre = /nominee(?:'?s)?[ \t]*(?:name)?[ \t]*[:\-]?[ \t]*([A-Za-z][A-Za-z .]{2,40}?)(?=\s+(?:branch|type|mobile|relation|address|email|city|pin|fd|account|a\/c|date|dob|age|share)\b|\s*[:|]|[ \t]*\n|$)/ig, nmm;
-    while ((nmm = nre.exec(s))) { if (!/^(name|details|not|nil|none|na|n a)\b/i.test(nmm[1].trim())) { r.nominee = nmm[1].trim().replace(/\s{2,}/g, ' ').replace(/\b([a-z])([a-z]*)/gi, function (_, f, rest) { return f.toUpperCase() + rest.toLowerCase(); }); break; } }
-    var nm = s.match(/(name\s*of\s*(the\s*)?(depositor|holder|customer|applicant|investor)s?|depositor\s*name|customer\s*name|account\s*holder|first\s*holder|name)\s*[:\-]?\s*([A-Za-z][A-Za-z .]{2,40})/i);
-    if (nm) r.holder = nm[4].trim().replace(/\s{2,}/g, ' ');
-    // tenure from dates
-    if (r.startDate && r.maturityDate) { var t = tenureBetween(r.startDate, r.maturityDate); r.tenureMonths = t.m; r.tenureDays = t.d; }
-    // rate from amounts when the receipt did not show it
-    if (!r.rate && r.principal > 0 && r.maturityAmount > r.principal && r.startDate && r.maturityDate) r.rate = solveRate(r.principal, r.maturityAmount, (r.maturityDate - r.startDate) / (365 * DAYMS), r.compounding || 'quarterly');
-    // principal missing on the receipt: work it out from maturity amount + rate + dates (bank style: full quarters compounded, leftover days simple). Editable in the form.
-    if (!(r.principal > 0) && r.maturityAmount > 0 && r.rate > 0 && r.startDate && r.maturityDate) {
-      var cmp = r.compounding || 'quarterly', f1;
-      if (cmp === 'simple') f1 = 1 + r.rate / 100 * ((r.maturityDate - r.startDate) / DAYMS) / 365;
-      else { var nper = { monthly: 12, quarterly: 4, 'half-yearly': 2, yearly: 1 }[cmp] || 4, step = 12 / nper, k = 0, d0 = r.startDate;
-        while (true) { var nx = new Date(r.startDate.getFullYear(), r.startDate.getMonth() + step * (k + 1), r.startDate.getDate()); if (nx > r.maturityDate) break; k++; d0 = nx; }
-        f1 = Math.pow(1 + r.rate / 100 / nper, k) * (1 + r.rate / 100 * ((r.maturityDate - d0) / DAYMS) / 365); }
-      if (f1 > 1) { r.principal = Math.round(r.maturityAmount / f1); r.principalDerived = true; }
-    }
-    if (isNaN(r.principal)) delete r.principal; if (isNaN(r.maturityAmount)) delete r.maturityAmount;
-    return r;
-  }
-  function tenureBetween(a, b) {
-    var m = (b.getFullYear() - a.getFullYear()) * 12 + (b.getMonth() - a.getMonth());
-    if (b.getDate() < a.getDate()) m--;
-    var base = new Date(a.getFullYear(), a.getMonth() + m, a.getDate());
-    if (base.getDate() !== a.getDate()) base = new Date(a.getFullYear(), a.getMonth() + m + 1, 0);
-    return { m: Math.max(0, m), d: Math.max(0, Math.round((b - base) / DAYMS)) };
-  }
-  function solveRate(P, M, yrs, comp) {
-    var f = function (r) { return amountAt(P, r, yrs, comp) - M; }, lo = 0.01, hi = 25;
-    for (var i = 0; i < 60; i++) { var mid = (lo + hi) / 2; if (f(mid) > 0) hi = mid; else lo = mid; }
-    return Math.round((lo + hi) / 2 * 100) / 100;
-  }
-  function amountAt(P, ratePct, yrs, comp) {
-    var r = ratePct / 100, n = { monthly: 12, quarterly: 4, 'half-yearly': 2, yearly: 1 }[comp];
-    if (comp === 'simple' || !n) return P * (1 + r * yrs);
-    return P * Math.pow(1 + r / n, n * yrs);
-  }
+  // ---------------- FD receipt parsing (2.8.0: moved to js/fdparse.js so it can be tested with node) ----------------
+  var FP = window.FdParse, BANKS = FP.BANKS, parseFdText = FP.parseFdText, tenureBetween = FP.tenureBetween;
 
   // FD form scanner block (called from openForm for type 'fd')
   function fdScanHtml(h) {
@@ -5283,15 +5210,16 @@
 
   // ---------------- Fixed deposits menu (calculator view) ----------------
   var fdShowMatured = false, fdShowClosed = false;
-  // 2.7.9: matured FD -> Closed (paid out) or Renewed; both leave net worth and totals
+  // 2.8.0: a matured FD is never closed automatically: it stays in net worth (at its maturity value) with a
+  // "Matured – not redeemed" badge until the user marks it Redeemed (paid out, stored as fdStatus 'closed' as in 2.7.9) or Renewed.
   function fdMaturityValue(h) { var f = C.fdValue(h); return +h.maturityAmount > 0 ? +h.maturityAmount : Math.round(f.maturity || +h.principal || 0); }
   function setFdStatus(id, st) {
     var h = S.holdings.filter(function (x) { return x.id === id && x.type === 'fd'; })[0]; if (!h) return;
     var md = C.fdValue(h).maturityDate, nm = (h.bank || 'FD') + (h.fdNo ? ' #' + h.fdNo : '');
-    doChange((st ? (st === 'closed' ? 'Close' : 'Renew') : 'Reopen') + ' FD ' + nm, function () {
+    doChange((st ? (st === 'closed' ? 'Redeem' : 'Renew') : 'Reopen') + ' FD ' + nm, function () {
       if (st) { h.fdStatus = st; h.closedDate = h.closedDate || (md ? isoDay(md) : C.isoDate(new Date())); }
       else { delete h.fdStatus; delete h.closedDate; }
-    }, st ? nm + (st === 'closed' ? ' marked closed' : ' marked renewed') + ' · out of net worth' : nm + ' is active again');
+    }, st ? nm + (st === 'closed' ? ' marked redeemed' : ' marked renewed') + ' · out of net worth' : nm + ' is active again');
   }
   function openRenewedFd(id) {
     var o = S.holdings.filter(function (x) { return x.id === id && x.type === 'fd'; })[0]; if (!o) return;
@@ -5307,39 +5235,39 @@
     var closed = all0.filter(function (r) { return C.fdInactive(r.h); }), all = all0.filter(function (r) { return !C.fdInactive(r.h); });
     var live = all.filter(function (r) { return !(r.m.fd && r.m.fd.matured); }), matured = all.filter(function (r) { return r.m.fd && r.m.fd.matured; });
     var P = 0, cur = 0, mat = 0, accr = 0, wr = 0;
-    live.forEach(function (r) { var f = r.m.fd || {}; var p0 = +r.h.principal || 0; P += p0; cur += r.value; mat += (f.maturity || p0); accr += f.interestEarned || 0; wr += p0 * (f.rate || 0); });
+    all.forEach(function (r) { var f = r.m.fd || {}; var p0 = +r.h.principal || 0; P += p0; cur += r.value; mat += (f.maturity || p0); accr += f.interestEarned || 0; wr += p0 * (f.rate || 0); });
     var x = '<div class="dgrid">';
-    x += '<div class="kpis span2 asset-kpis"><div class="kpi k1"><small>Active FDs</small><b>' + live.length + '</b><span>' + esc(scopeName()) + '</span></div>' +
+    x += '<div class="kpis span2 asset-kpis"><div class="kpi k1"><small>FDs in net worth</small><b>' + all.length + '</b><span>' + (matured.length ? matured.length + ' matured – not redeemed' : esc(scopeName())) + '</span></div>' +
       '<div class="kpi k2"><small>Principal</small><b>' + C.fmtShort(P) + '</b><span>avg rate ' + (P ? (wr / P).toFixed(2) : '0') + '%</span></div>' +
       '<div class="kpi k3"><small>Value today</small><b>' + C.fmtShort(cur) + '</b><span>interest so far ' + C.fmtShort(accr) + '</span></div>' +
       '<div class="kpi k4"><small>At maturity</small><b>' + C.fmtShort(mat) + '</b><span>interest ' + C.fmtShort(mat - P) + '</span></div></div>';
     x += '<div class="card span2"><div class="row between wrap gap"><h3 style="margin:0">Fixed deposits <span class="muted small">calculated · compounding quarterly unless set</span></h3><div class="row gap"><button class="btn sm" data-act="addfd">+ Add / scan FD</button></div></div>';
     if (!all0.length) x += '<div class="empty"><div class="em">🏦</div>No FDs yet. Add one, or scan an FD receipt (PDF / photo): with the principal known, the maturity amount, interest and today’s value are calculated.</div>';
     var list = live.slice().sort(function (a, b) { return ((a.m.fd && a.m.fd.daysLeft) || 9e9) - ((b.m.fd && b.m.fd.daysLeft) || 9e9); });
-    if (fdShowMatured) list = list.concat(matured);
-    if (matured.length && !fdShowMatured) list = matured.filter(function (r) { return Date.now() - r.m.fd.maturityDate < 60 * DAYMS; }).concat(list); // recently matured stay visible so they can be closed / renewed
+    // 2.8.0: matured FDs still count in net worth, so they are always listed first until redeemed / renewed
+    list = matured.slice().sort(function (a, b) { return a.m.fd.maturityDate - b.m.fd.maturityDate; }).concat(list);
     function fdCard(r) {
       var f = r.m.fd || {}, h = r.h, p0 = +h.principal || 0, inact = C.fdInactive(h);
       var prog = f.totalDays ? Math.min(100, f.elapsedDays / f.totalDays * 100) : 0;
       var miss = [];
       if (!h.startDate) miss.push('start date'); if (!(h.tenureMonths || h.tenureDays)) miss.push('tenure / maturity date'); if (!(f.rate > 0)) miss.push('rate (or maturity amount)');
       var diff = +h.maturityAmount > 0 && f.maturity ? +h.maturityAmount - f.maturity : 0;
-      return '<div class="fd-card' + (f.matured ? ' matured' : '') + (inact ? ' closed' : '') + '" data-id="' + esc(r.id) + '"><div class="row between"><div><b>' + esc(h.bank || 'FD') + '</b>' + (h.fdNo ? ' <small class="muted">#' + esc(h.fdNo) + '</small>' : '') + (h.nominee ? ' <small class="muted">· Nominee: ' + esc(h.nominee) + '</small>' : '') + (inact ? ' <span class="badge">' + (h.fdStatus === 'renewed' ? 'RENEWED' : 'CLOSED') + '</span>' : (f.matured ? ' <span class="badge">MATURED</span>' : '')) + '<div class="li-sub">' + esc(r.member) + '</div></div><div class="fd-rate">' + (f.rate ? (+f.rate).toFixed(2) + '%' : '—') + '<small>' + (f.rateDerived ? 'from maturity amt' : fdCompLabel(f.compounding)) + '</small></div></div>' +
+      return '<div class="fd-card' + (f.matured ? ' matured' : '') + (inact ? ' closed' : '') + '" data-id="' + esc(r.id) + '"><div class="row between"><div><b>' + esc(h.bank || 'FD') + '</b>' + (h.fdNo ? ' <small class="muted">#' + esc(h.fdNo) + '</small>' : '') + (h.nominee ? ' <small class="muted">· Nominee: ' + esc(h.nominee) + '</small>' : '') + (inact ? ' <span class="badge">' + (h.fdStatus === 'renewed' ? 'RENEWED' : 'REDEEMED') + '</span>' : (f.matured ? ' <span class="badge warn fd-unred">Matured – not redeemed</span>' : '')) + '<div class="li-sub">' + esc(r.member) + '</div></div><div class="fd-rate">' + (f.rate ? (+f.rate).toFixed(2) + '%' : '—') + '<small>' + (f.rateDerived ? 'from maturity amt' : fdCompLabel(f.compounding)) + '</small></div></div>' +
         '<div class="fd-kv"><div><small>Principal</small><b>' + C.fmtINR(p0, 0) + '</b></div><div><small>Value today</small><b>' + C.fmtINR(r.value, 0) + '</b></div><div><small>Interest so far</small><b class="gain">' + C.fmtINR(f.interestEarned || 0, 0) + '</b></div>' +
         '<div><small>Maturity amount</small><b>' + C.fmtINR(f.maturity || p0, 0) + '</b></div><div><small>Interest at maturity</small><b class="gain">' + C.fmtINR(f.interestAtMaturity || 0, 0) + '</b></div><div><small>Effective yield</small><b>' + (f.yield ? f.yield.toFixed(2) + '%' : '—') + '</b></div></div>' +
         '<div class="fd-prog"><i style="width:' + prog.toFixed(1) + '%"></i></div><div class="row between small muted"><span>' + (h.startDate ? C.fmtDate(h.startDate) : '—') + '</span><span>' + (f.matured ? 'matured' : (f.maturityDate ? f.daysLeft + ' days left' : '')) + '</span><span>' + (f.maturityDate ? C.fmtDate(f.maturityDate) : '—') + '</span></div>' +
         (miss.length ? '<div class="warn-t small mt">Add ' + esc(miss.join(', ')) + ' to calculate.</div>' : '') +
         (Math.abs(diff) >= 2 ? '<div class="small muted mt">Receipt says ' + C.fmtINR(+h.maturityAmount, 0) + ' (' + (diff > 0 ? '+' : '') + C.fmtINR(diff, 0) + ' vs calculated: bank day-count / compounding may differ)</div>' : '') +
-        (inact ? '<div class="row wrap gap mt fd-acts"><span class="small muted grow">' + (h.fdStatus === 'renewed' ? 'Renewed' : 'Closed') + (h.closedDate ? ' on ' + C.fmtDate(h.closedDate) : '') + ' · not in net worth</span>' + (h.fdStatus === 'renewed' && !h.renewedTo ? '<button type="button" class="btn sm" data-fdact="renewadd" data-fid="' + esc(r.id) + '">+ Add renewed FD</button>' : '') + '<button type="button" class="btn sm ghost" data-fdact="reopen" data-fid="' + esc(r.id) + '">Mark active</button></div>'
-          : (f.matured ? '<div class="row wrap gap mt fd-acts"><span class="small muted grow">Matured: still counted in net worth until you close or renew it.</span><button type="button" class="btn sm ghost" data-fdact="closed" data-fid="' + esc(r.id) + '">Mark closed</button><button type="button" class="btn sm" data-fdact="renewed" data-fid="' + esc(r.id) + '">Renewed</button></div>' : '')) + '</div>';
+        (inact ? '<div class="row wrap gap mt fd-acts"><span class="small muted grow">' + (h.fdStatus === 'renewed' ? 'Renewed' : 'Redeemed') + (h.closedDate ? ' on ' + C.fmtDate(h.closedDate) : '') + ' · not in net worth</span>' + (h.fdStatus === 'renewed' && !h.renewedTo ? '<button type="button" class="btn sm" data-fdact="renewadd" data-fid="' + esc(r.id) + '">+ Add renewed FD</button>' : '') + '<button type="button" class="btn sm ghost" data-fdact="reopen" data-fid="' + esc(r.id) + '">Mark active</button></div>'
+          : (f.matured ? '<div class="row wrap gap mt fd-acts"><span class="small muted grow">Matured on ' + C.fmtDate(f.maturityDate) + ': still counted in net worth at its maturity value (' + C.fmtINR(r.value, 0) + ') until you mark it redeemed or renewed.</span><button type="button" class="btn sm ghost" data-fdact="closed" data-fid="' + esc(r.id) + '">Redeemed (paid out)</button><button type="button" class="btn sm" data-fdact="renewed" data-fid="' + esc(r.id) + '">Renewed</button></div>' : '')) + '</div>';
     }
     var seenFd = {};
     x += '<div class="fd-grid">' + list.filter(function (r) { if (seenFd[r.id]) return false; seenFd[r.id] = 1; return true; }).map(fdCard).join('') + '</div>';
-    if (matured.length) x += '<button class="btn ghost sm mt" data-act="fdmat">' + (fdShowMatured ? 'Hide' : 'Show') + ' ' + matured.length + ' matured FD' + (matured.length === 1 ? '' : 's') + (fdShowMatured ? '' : ' · still in net worth: mark closed / renewed') + '</button>';
+    if (matured.length) x += '<p class="hint mt">' + matured.length + ' matured FD' + (matured.length === 1 ? ' is' : 's are') + ' not redeemed yet and still counted in net worth. Mark each one <b>Redeemed</b> (paid out) or <b>Renewed</b> when the bank pays it.</p>';
     if (closed.length) {
       var cv = closed.reduce(function (sm, r) { return sm + fdMaturityValue(r.h); }, 0);
-      x += ' <button class="btn ghost sm mt" data-act="fdclosed">' + (fdShowClosed ? 'Hide' : 'Show') + ' closed / renewed (' + closed.length + ')</button>';
-      if (fdShowClosed) x += '<div class="section-title" style="margin:14px 0 6px">Closed / renewed <span class="muted small">' + closed.length + ' · paid out ' + C.fmtShort(cv) + ' · not counted in net worth</span></div><div class="fd-grid">' + closed.sort(function (a, b) { return String(b.h.closedDate || '').localeCompare(String(a.h.closedDate || '')); }).map(fdCard).join('') + '</div>';
+      x += ' <button class="btn ghost sm mt" data-act="fdclosed">' + (fdShowClosed ? 'Hide' : 'Show') + ' redeemed / renewed (' + closed.length + ')</button>';
+      if (fdShowClosed) x += '<div class="section-title" style="margin:14px 0 6px">Redeemed / renewed <span class="muted small">' + closed.length + ' · paid out ' + C.fmtShort(cv) + ' · not counted in net worth</span></div><div class="fd-grid">' + closed.sort(function (a, b) { return String(b.h.closedDate || '').localeCompare(String(a.h.closedDate || '')); }).map(fdCard).join('') + '</div>';
     }
     x += '</div>';
     if (live.length) {
@@ -5350,7 +5278,6 @@
       x += '<div class="card"><h3>By bank</h3><div class="donut-wrap"><canvas id="fdBank"></canvas>' + legend(bi) + '</div></div>';
     }
     x += '</div><p class="hint">Maturity = P × (1 + r/n)^(n×years), n = 4 for quarterly (the Indian bank default), 12 monthly, 2 half-yearly, 1 yearly; simple interest for payout FDs. Value today = the same formula up to today. When only the maturity amount is known, the rate is worked out from it. Banks may round or count days slightly differently.</p>';
-    x += '<button class="fab" data-act="addfd">+</button>';
     el.innerHTML = x;
     var c = $('#fdBank', el); if (c) Charts.donut(c, bi, { size: 120 });
     $$('[data-id]', el).forEach(function (n) { n.onclick = function () { openHolding(n.getAttribute('data-id')); }; });
@@ -5468,7 +5395,7 @@
   }
 
   // ================= 2.7.9: Themes section (Menu › Themes and the top of Settings) =================
-  var THEME_KITS = [['auto', 'Default', 'Classic look, light or dark with your phone'], ['mint', 'Mint', 'Light fintech: mint-to-teal cards, charcoal top bar'], ['navy', 'Midnight', 'Navy side menu, green cards, orange chips']];
+  var THEME_KITS = [['auto', 'Default', 'Classic look, light or dark with your phone'], ['mint', 'Mint', 'Light fintech: mint-to-teal cards, charcoal top bar'], ['navy', 'Midnight', 'Navy side menu, green cards, orange chips'], ['atom', 'Atom', 'Charcoal top, white rounded cards, mint-to-teal buttons'], ['gadget', 'Gadget', 'Navy panels, green buttons, orange & purple icon chips']];
   function themesPickerHtml() {
     var cur = S.settings.theme || 'auto';
     return '<div class="thp-grid">' + THEME_KITS.map(function (k) {
@@ -5478,26 +5405,66 @@
   function bindThemesPicker(root, after) {
     $$('[data-thk]', root).forEach(function (b) { b.onclick = function () { S.settings.theme = b.getAttribute('data-thk'); save(); applyTheme(); toast(themeInfo(S.settings.theme)[0] === 'auto' ? 'Default theme' : themeInfo(S.settings.theme)[1] + ' theme'); if (after) after(); }; });
   }
-  function openThemes() {
-    openSheet('🎨 Themes', function (body, entry) {
-      function draw() {
-        var cur = S.settings.theme || 'auto', other = THEME_KITS.every(function (k) { return k[0] !== cur; });
-        body.innerHTML = '<p class="hint" style="margin-top:0">Tap a theme: it changes colours, cards, fonts, the side menu, buttons and icon tiles at once. Saved on this device.</p>' + themesPickerHtml() +
-          (other ? '<p class="hint">Now using <b>' + esc(themeInfo(cur)[1]) + '</b>.</p>' : '') + '<button type="button" class="btn ghost block mt" id="thMore">More colour themes & layout…</button>';
-        bindThemesPicker(body, function () { draw(); if (tab === 'settings') render(true); });
-        $('#thMore', body).onclick = function () { openAppearance(); };
-      }
-      entry.refresh = draw; draw();
-    }, '', { size: 'form' });
+  // 2.8.0: Themes is its own screen (side menu, bottom bar, quick tile, top of Settings); openThemes() goes there
+  function openThemes() { while (sheetStack.length) closeTop(); if (drawerIsOverlay()) closeDrawer(); setTab('themes'); }
+  function renderThemesTab(el) {
+    var cur = S.settings.theme || 'auto', ti = themeInfo(cur), sw = ti[4];
+    var x = '<div class="themes-page">';
+    x += '<div class="card"><div class="th-now"><span class="th-sw" style="background:linear-gradient(135deg,' + sw[1] + ',' + sw[2] + ')"></span><div class="grow"><small class="muted">Theme now</small><div style="font-weight:800;font-size:17px">' + esc(cur === 'auto' ? 'Default' : ti[1]) + '</div></div><button type="button" class="btn sm ghost" id="thLayout">Layout…</button></div>' +
+      '<p class="hint" style="margin-bottom:0">Tap a theme: it changes the background, cards, fonts, buttons, icons, the top bar, the side menu and the bottom bar at once. Saved on this device. <b>New in 2.8.0:</b> Atom and Gadget.</p></div>';
+    x += '<div class="card"><h3>Theme kits</h3>' + themesPickerHtml() + '</div>';
+    x += '<div class="card"><h3>More colour themes</h3><div class="theme-grid" id="thAll">' + THEMES.filter(function (t) { return !THEME_KITS.some(function (k) { return k[0] === t[0]; }); }).map(function (t) {
+      var w = t[4];
+      return '<button type="button" data-v="' + t[0] + '" class="theme-opt' + (cur === t[0] ? ' on' : '') + '"><span class="th-prev" style="background:' + w[0] + '"><i style="background:linear-gradient(135deg,' + w[1] + ',' + w[2] + ')"></i></span><span>' + esc(t[1]) + '</span></button>';
+    }).join('') + '</div></div></div>';
+    el.innerHTML = x;
+    bindThemesPicker(el, function () { render(true); });
+    $$('#thAll [data-v]', el).forEach(function (b) { b.onclick = function () { S.settings.theme = b.getAttribute('data-v'); save(); applyTheme(); toast(themeInfo(S.settings.theme)[1] + ' theme'); render(true); }; });
+    $('#thLayout', el).onclick = function () { openAppearance(); };
+  }
+
+  // ================= 2.8.0: "+" button on every screen with a small chooser =================
+  var FAB_ITEMS = [['stock', '📈', 'Add stock', 'NSE / BSE · long or short'], ['mf', '🧺', 'Add mutual fund', 'Search by scheme name'], ['fd', '🏦', 'Add FD', 'Type it in or scan the receipt'], ['other', '💼', 'Other asset', 'PPF, EPF, NPS, gold, bonds, property, crypto'], ['sep'], ['import', '⬇️', 'Import statement', 'Broker / CAS file, PDF or text']];
+  function fabMenuHtml() {
+    return FAB_ITEMS.map(function (f) { return f[0] === 'sep' ? '<div class="fm-sep"></div>' : '<button type="button" role="menuitem" data-fab="' + f[0] + '"><span class="fm-ic">' + f[1] + '</span><span>' + esc(f[2]) + '<small>' + esc(f[3]) + '</small></span></button>'; }).join('');
+  }
+  function fabOpen(on) {
+    var b = document.body; on = on === undefined ? !b.classList.contains('fab-open') : !!on;
+    if (on) { var m = $('#fabMenu'); if (m && !m.innerHTML) m.innerHTML = fabMenuHtml(); measureBottomNav(); }
+    b.classList.toggle('fab-open', on);
+    var g = $('#gFab'); if (g) g.setAttribute('aria-expanded', String(on));
+  }
+  function fabPick(k) {
+    fabOpen(false);
+    if (k === 'import') return setTab('import');
+    if (k === 'other') return picker('Add other asset', OTHER_TYPES.map(function (o) { return { label: (CLASS_ICON[o[0]] || '💼') + '  ' + o[1], value: o[0] }; }), function (v) {
+      openForm('other', { id: C.uid(), type: 'other', subtype: v, memberId: defaultFolderId(), source: 'Manual' }, { isNew: true, title: 'Add ' + (OTHER_TYPES.filter(function (o) { return o[0] === v; })[0] || [0, 'investment'])[1] });
+    });
+    openForm(k, null);
+  }
+  function syncFab() { var g = $('#gFab'); if (g) g.hidden = !!appLocked; if (appLocked) fabOpen(false); }
+  // the + sits just above the bottom bar (Cards / grid layout): measure its real height per theme
+  function measureBottomNav() {
+    var bn = $('#bottomNav'); if (!bn || bn.hidden) return;
+    var h = bn.getBoundingClientRect().height, cs = getComputedStyle(bn), off = parseFloat(cs.bottom) || 0;
+    if (h > 0) document.documentElement.style.setProperty('--bn-h', Math.round(h + off) + 'px');
+  }
+  function bindFab() {
+    var g = $('#gFab'); if (!g) return;
+    g.onclick = function (e) { e.stopPropagation(); fabOpen(); };
+    var sc = $('#fabScrim'); if (sc) sc.onclick = function () { fabOpen(false); };
+    var m = $('#fabMenu'); if (m) m.onclick = function (e) { var b = e.target.closest('[data-fab]'); if (b) fabPick(b.getAttribute('data-fab')); };
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && document.body.classList.contains('fab-open')) fabOpen(false); });
+    window.addEventListener('resize', function () { clearTimeout(bindFab._t); bindFab._t = setTimeout(measureBottomNav, 150); });
   }
 
   // ================= 2.7.9: side panel ("Shortcuts"): 5 slots on the right edge =================
   // Destinations come from the drawer menu (#tabbar) plus the menu actions below, so the list follows the menu.
   var SP_SLOTS = 5;
-  var SP_ACTIONS = [['act:themes', '🎨', 'Themes', 'Themes'], ['act:check', '🩺', 'Check accounts', 'Accounts'], ['act:nottrading', '💤', 'Not trading', 'Not trading'], ['act:newlist', '🆕', 'New listings', 'New listings'], ['act:manage', '👥', 'Manage profiles', 'Profiles']];
-  var SET_DEST = { themes: 'act:themes', check: 'act:check', manage: 'act:manage', nottrading: 'act:nottrading', newlist: 'act:newlist' };
+  var SP_ACTIONS = [['act:check', '🩺', 'Check accounts', 'Accounts'], ['act:nottrading', '💤', 'Not trading', 'Not trading'], ['act:newlist', '🆕', 'New listings', 'New listings'], ['act:manage', '👥', 'Manage profiles', 'Profiles']];
+  var SET_DEST = { themes: 'tab:themes', check: 'act:check', manage: 'act:manage', nottrading: 'act:nottrading', newlist: 'act:newlist' };
   function navDests() {
-    var icon = { dashboard: ['🏠', 'Home'] };
+    var icon = { dashboard: ['🏠', 'Home'], themes: ['🎨', 'Themes'] };
     QUICK_TILES.forEach(function (q) { icon[q[0]] = [q[1], q[2]]; });
     var out = $$('#tabbar button[data-tab]').map(function (b) {
       var t = b.getAttribute('data-tab'), sp = b.querySelector('span'), lbl = sp ? sp.textContent.trim() : t, ic = icon[t] || ['•', lbl];
@@ -5521,7 +5488,7 @@
   function spItems() {
     var l = Array.isArray(S.settings.sidePanelItems) ? S.settings.sidePanelItems.slice(0, SP_SLOTS) : [];
     while (l.length < SP_SLOTS) l.push(null);
-    return l.map(function (id) { return id && destById(id) ? id : null; });
+    return l.map(function (id) { if (id === 'act:themes') id = 'tab:themes'; return id && destById(id) ? id : null; });
   }
   function spSet(i, id) { var l = spItems(); l[i] = id || null; S.settings.sidePanelItems = l; save(); renderSidePanel(); refreshSheets(); }
   function pinToPanel(id) {
@@ -5604,7 +5571,7 @@
 
   // ---------------- boot ----------------
   function boot() {
-    load(); applyTheme(); applyLayout(); setTimeout(purgeTrash, 5000);
+    load(); applyTheme(); applyLayout(); bindFab(); setTimeout(purgeTrash, 5000);
     var sp = $('#splash'); if (sp) { sp.onclick = function () { hideSplash(true); }; }
     $$('#bottomNav [data-bn]').forEach(function (b) { b.onclick = function () { var t = b.getAttribute('data-bn'); while (sheetStack.length) closeTop(); if (t === 'menu') { if (document.body.classList.contains('drawer-open')) closeDrawer(); else openDrawer(); return; } closeDrawer(); setTab(t); }; });
     var dx = $('#drawerExit'); if (dx) dx.onclick = function () { closeDrawer(); askExit(); };

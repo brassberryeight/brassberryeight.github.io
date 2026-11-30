@@ -1,4 +1,4 @@
-# Dugar Portfolio (web app) v2.7.9
+# Dugar Portfolio (web app) v2.8.0
 
 **Dugar Portfolio** · Dugar Family Portfolio
 
@@ -10,10 +10,18 @@ Family portfolio tracker (stocks, MFs, FDs, PPF/EPF/NPS…). Static PWA: all dat
 - Statement import (Excel, CSV, PDF, pasted text) for most Indian brokers and CAS; FD receipt scan.
 - Dashboard, reports (movers, volume, 52-week, all-time high / low, non-performers, events, shareholding, insights), sector analysis and heatmaps.
 - FD calculator with maturity reminders; PAN / Aadhaar profile scan; encrypted backup (file or Dropbox). All data stays on the device.
-- **New in 2.7.9:** FDs can be marked *Closed (paid out)* or *Renewed* and then leave net worth and every total (still listed under *Closed / renewed*); one-tap *Add renewed FD*.
+- **New in 2.7.9:** FDs can be marked *Redeemed (paid out)* (called *Closed* in 2.7.9) or *Renewed* and then leave net worth and every total (still listed under *Closed / renewed*); one-tap *Add renewed FD*.
 - **New in 2.7.9:** Reports › *New listings* (stocks you hold that listed in the last 12 months: listing date, approx. listing price = first month close, 1-month return, return since listing, your return).
 - **New in 2.7.9:** *Not trading* virtual folder (Reports, Menu, side menu): stocks with no price found, no trade for 90 days or zero volume for 3 months, with the reason; optional move into a real "Not trading" sub-folder (Undo kept) and a manual value per share.
 - **New in 2.7.9:** *Themes* section (Menu › Themes, top of Settings) with *Mint* and *Midnight* theme kits; optional 5-slot *Side panel* of shortcuts (Menu › Side panel); folder and person rows on Home tinted green / red by overall return (Heat data style).
+
+## New in 2.8.0
+- **Themes section.** Its own screen (`tab = 'themes'`): side-menu entry (marked NEW), a *Themes* button in the bottom bar, a quick tile, *All themes ›* at the top of Settings; the drawer's 🎨 Themes tool and the side panel open it too. Preview tiles for every theme kit plus the other colour themes.
+- **Two new theme kits** from the reference designs: **Atom** (`data-theme="atom"`: charcoal header band and balance card, white cards with 24 px corners, mint-to-teal gradient buttons / KPI tiles, rounded square grey icon tiles, outline bottom-bar and menu icons, Poppins) and **Gadget** (`data-theme="gadget"`: deep navy `#0f1f3d` hero, menu and sheet headers, white cards, green `#1aa37a` buttons, orange / purple / blue / green icon chips, pill inputs and chips, Montserrat). Each restyles background, cards, fonts, buttons, top bar, side menu, bottom bar, sheets, the home banner and the + button. Fonts are bundled in `css/fonts/` (OFL, Latin subsets, ~80 KB) and pre-cached by `sw.js`; ₹ and other glyphs fall back to the system font.
+- **+ button on every screen** (`#gFab` in `index.html`): opens a small chooser (Add stock, Add mutual fund, Add FD, Other asset, Import statement). It sits above the bottom bar (`--bn-h` is measured per theme), back / Esc / tap outside close it. The old per-screen + buttons on Holdings and FDs are gone.
+- **FD maturity.** Nothing closes an FD automatically. A matured FD stays in net worth and all totals at its maturity value (the receipt's maturity amount when known) with a *Matured – not redeemed* badge, listed first on the FDs screen, until it is marked **Redeemed** (paid out; stored as `fdStatus: 'closed'` for backward compatibility) or **Renewed**. Only those leave the totals.
+- **FD receipt parser** moved to `js/fdparse.js` (browser `window.FdParse`, node `require`). Amounts are taken from the same line / cell as their label; dates, years 1900–2100, PIN, phone, account / FD numbers, IFSC, percentages and tenures are masked first; an amount must be ≥ ₹1,000 and < ₹100 crore. Missing principal = maturity ÷ growth factor (full quarters compounded, leftover days simple). Test: `node tests/fdparse.test.js`.
+- **Today's P&L fix** (`js/core.js` `stockMetrics` / `mfMetrics` / `dayMove`). Root cause: quotes are cached as JSON, where `NaN` becomes `null`, and `isFinite(null) === true`, so a missing previous close became 0 and the holding's whole market value counted as today's gain (same for AMFI NAVs without a previous NAV). Now a day change needs a market price from a quote of the latest session (not stale), a previous close > 0 and, for funds, a NAV dated the latest trading day or the one before; a previous close is no longer carried over from an older day's quote; a holding moving > ±25% of its value is left out and flagged (*⚠ n left out* under Today). Test: `node tests/daychange.test.js`.
 
 ## What's new in 2.5.0
 - **Responsive cards and grids.** Phones (360–430 px) and computers, in all three layouts. Fixes the *Cards / grid* layout, where the layout picker's `.layout-grid` CSS class also matched `body.layout-grid` and squeezed the whole app into 150 px columns (now `.layout-pick`). Grids use `auto-fit` / `minmax`, KPI tiles are two across on phones, and nothing scrolls sideways. Tables that are not turned into cards (asset mix, returns, market cap) scroll inside their own card. Mobile card tables are marked `.tbl-wrap.cardwrap`.
@@ -42,7 +50,7 @@ Family portfolio tracker (stocks, MFs, FDs, PPF/EPF/NPS…). Static PWA: all dat
 
 ## Releasing an update
 1. Change the files.
-2. Bump `APP_VERSION` in `js/app.js`, `VERSION` in `sw.js`, and `version` (+ notes) in `version.json` to the same number.
+2. Bump `APP_VERSION` in `js/app.js`, `VERSION` in `sw.js`, and `version` (+ notes) in `version.json` to the same number. Add any new file to the `SHELL` list in `sw.js` so it works offline. Run `node --check` on the JS files and `node tests/fdparse.test.js && node tests/daychange.test.js`.
 3. Commit / push. Installed apps show "Update available"; tapping Update now refreshes the app files (portfolio data is kept).
 
 ## What's new in 2.3.0

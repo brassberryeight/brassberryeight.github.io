@@ -169,10 +169,56 @@
   // Returns a normalized row: {invested, value, pnl, pnlPct, dayChange, price, prevClose, exposure}
   // Short stock positions contribute only their unrealized P&L to net worth (invested 0, value = pnl),
   // while `exposure` keeps the notional qty*avg for display.
-  function stockMetrics(h, q) {
+  // ---------- today's change (2.8.0) ----------
+  // Day P&L counts only a real move in today's session: qty x (price - previous close), both valid numbers from a
+  // fresh quote. Bug before 2.8.0: quotes are cached as JSON, where NaN becomes null, and isFinite(null) === true,
+  // so a missing previous close read as 0 and the whole market value of the holding was counted as "today's profit"
+  // (same for MF NAVs from AMFI, which have no previous NAV). A previous close carried over from an older quote
+  // or a NAV from days ago also turned several days of movement into "today".
+  var DAY_GUARD = 0.25; // a single holding moving more than 25% of its value in a day is treated as bad data
+  function realNum(v) { return typeof v === 'number' && isFinite(v) ? v : NaN; }
+  function istDayKey(ms) { return new Date(ms + 5.5 * 3600000).toISOString().slice(0, 10); }
+  function prevWeekdayKey(key) { var d = new Date(key + 'T00:00:00Z'); do { d = new Date(+d - DAY); } while (d.getUTCDay() === 0 || d.getUTCDay() === 6); return d.toISOString().slice(0, 10); }
+  // the IST date of the latest NSE session that has started (today after 9:15 on a weekday, else the previous weekday)
+  function lastSessionKey(now) {
+    var ms = now ? +now : Date.now(), d = new Date(ms + 5.5 * 3600000), key = d.toISOString().slice(0, 10), dow = d.getUTCDay();
+    if (dow >= 1 && dow <= 5 && d.getUTCHours() * 60 + d.getUTCMinutes() >= 555) return key;
+    return prevWeekdayKey(key);
+  }
+  function quoteIsCurrent(q, now) {
+    if (!q || q.stale) return false;
+    var t = realNum(+q.time) || realNum(+q.ts);
+    if (!(t > 0)) return false;
+    return istDayKey(t) >= lastSessionKey(now);
+  }
+  // NAV dates: mfapi "30-11-2026", AMFI "30-Nov-2026"
+  var MON3 = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+  function navDayKey(s) {
+    var m = String(s || '').trim().match(/^(\d{1,2})[\-\/ ]([A-Za-z]{3}|\d{1,2})[\-\/ ](\d{4})$/);
+    if (!m) { var iso = String(s || '').match(/^(\d{4})-(\d{2})-(\d{2})/); return iso ? iso[0] : ''; }
+    var mo = isNaN(+m[2]) ? MON3[m[2].toLowerCase()] : +m[2]; if (!mo) return '';
+    return m[3] + '-' + (mo < 10 ? '0' : '') + mo + '-' + (+m[1] < 10 ? '0' : '') + (+m[1]);
+  }
+  // a NAV counts for "today" when it is the newest NAV that can exist: the latest trading day's, or (during the day,
+  // before AMCs publish tonight's NAV) the trading day before it. Older NAVs give 0 change.
+  function navIsCurrent(nav, now) {
+    var k = navDayKey(nav && nav.date); if (!k) return false;
+    return k >= prevWeekdayKey(lastSessionKey(now));
+  }
+  // returns { change, pct, flag } for qty units moving from prev to price (sign -1 for shorts)
+  function dayMove(qty, price, prev, sign) {
+    if (!(price > 0) || !(prev > 0) || !qty) return { change: 0, pct: 0 };
+    var ch = qty * (price - prev) * sign, pct = (price - prev) / prev * 100 * sign;
+    var base = Math.abs(qty * Math.min(price, prev)); // ±25% of the holding value (today or at the previous close, the smaller)
+    if (base > 0 && Math.abs(ch) > DAY_GUARD * base) return { change: 0, pct: 0, flag: 'Day move of ' + (Math.round(pct * 10) / 10) + '% (price ' + price + ' vs previous ' + prev + ') looks wrong: left out of today\'s total' };
+    return { change: ch, pct: pct };
+  }
+
+  function stockMetrics(h, q, now) {
     var qty = +h.qty || 0, avg = +h.avgPrice || 0;
-    var price = q && isFinite(q.price) ? q.price : NaN;
-    var prev = q && isFinite(q.prevClose) ? q.prevClose : NaN;
+    var price = q ? realNum(q.price) : NaN;
+    var prev = q ? realNum(q.prevClose) : NaN;
+    if (!(prev > 0)) prev = NaN;
     var fromFile = false;
     var manual = false;
     if (isNaN(price) && +h.manualPrice > 0) { price = +h.manualPrice; manual = true; } // 2.7.9: value per share set by the user (no market price)
@@ -182,7 +228,8 @@
     var hasPrice = !isNaN(price);
     var mv = hasPrice ? qty * price : cost;
     var pnl = hasPrice ? (short ? cost - mv : mv - cost) : 0;
-    var day = (hasPrice && !isNaN(prev)) ? qty * (price - prev) * (short ? -1 : 1) : 0;
+    // today's change: only a market price from a current (today's session, not stale) quote with a real previous close
+    var dm = (hasPrice && !manual && !fromFile && quoteIsCurrent(q, now)) ? dayMove(qty, price, prev, short ? -1 : 1) : { change: 0, pct: 0 };
     // priceSource: 'live' (fresh quote), 'stale' (last known price; latest refresh failed), 'cost' (no price ever -> valued at cost)
     var src = manual ? 'manual' : (fromFile ? 'file' : (hasPrice ? (q.stale ? 'stale' : 'live') : 'cost'));
     return {
@@ -192,22 +239,26 @@
       value: short ? pnl : mv,
       pnl: pnl,
       pnlPct: cost ? (pnl / cost) * 100 : 0,
-      dayChange: day,
-      dayChangePct: (hasPrice && prev) ? ((price - prev) / prev) * 100 * (short ? -1 : 1) : 0
+      dayChange: dm.change,
+      dayChangePct: dm.pct,
+      dayFlag: dm.flag || ''
     };
   }
 
-  function mfMetrics(h, nav) {
+  function mfMetrics(h, nav, now) {
     var units = +h.units || 0;
     var invested = +h.invested || 0;
-    var n = nav && isFinite(nav.nav) ? nav.nav : NaN;
+    var n = nav ? realNum(nav.nav) : NaN;
+    if (!(n > 0)) n = NaN;
     var value = isNaN(n) ? invested : units * n;
-    var prev = nav && isFinite(nav.prevNav) ? nav.prevNav : NaN;
+    var prev = nav ? realNum(nav.prevNav) : NaN;
+    var dm = (!isNaN(n) && navIsCurrent(nav, now)) ? dayMove(units, n, prev, 1) : { change: 0, pct: 0 };
     return {
       price: n, hasPrice: !isNaN(n), invested: invested, value: value,
       pnl: value - invested, pnlPct: invested ? ((value - invested) / invested) * 100 : 0,
-      dayChange: (!isNaN(n) && !isNaN(prev)) ? units * (n - prev) : 0,
-      dayChangePct: (!isNaN(n) && prev) ? ((n - prev) / prev) * 100 : 0
+      dayChange: dm.change,
+      dayChangePct: dm.pct,
+      dayFlag: dm.flag || ''
     };
   }
 
@@ -241,6 +292,9 @@
       var fP = pnum(h.principal) || 0;
       if (!isFinite(f.current)) f.current = fP;
       if (!isFinite(f.interestEarned)) f.interestEarned = f.current - fP;
+      // 2.8.0: a matured FD is NOT closed automatically. It keeps counting in net worth at its maturity value
+      // (the receipt's maturity amount when known) until the user marks it Redeemed or Renewed (fdInactive).
+      if (f.matured) { var recM = pnum(h.maturityAmount); if (recM > fP) { f.current = recM; f.interestEarned = recM - fP; } f.notRedeemed = true; }
       m = { invested: fP, value: f.current, pnl: f.interestEarned, pnlPct: fP ? f.interestEarned / fP * 100 : 0, dayChange: 0, dayChangePct: 0, fd: f };
       name = (h.bank || 'FD');
       sub = (+h.rate || 0) + '% · matures ' + fmtDate(f.maturityDate);
@@ -259,7 +313,8 @@
   }
 
   // 2.6: view filter by asset class: 'stock' | 'mf' | 'fd' | 'other' (PPF, EPF, NPS, gold, bonds, property...)
-  // 2.7.9: an FD marked closed (paid out) or renewed no longer counts in net worth or any total
+  // 2.7.9: an FD marked Redeemed (paid out; stored as 'closed') or Renewed no longer counts in net worth or any total.
+  // 2.8.0: maturity alone never makes an FD inactive (no auto-close).
   function fdInactive(h) { return !!h && h.type === 'fd' && (h.fdStatus === 'closed' || h.fdStatus === 'renewed'); }
   function viewClass(h) { var t = h && h.type; return t === 'stock' || t === 'mf' || t === 'fd' ? t : 'other'; }
   function summarize(state, ctx, opts) {
@@ -270,7 +325,7 @@
     var rows = (state.holdings || [])
       .filter(function (h) { return (opts.includeClosed || !fdInactive(h)) && (!opts.memberId || h.memberId === opts.memberId) && (!idSet || idSet[h.memberId]) && (!opts.cls || viewClass(h) === opts.cls); })
       .map(function (h) { return holdingRow(h, c, opts.asOf); });
-    var t = { invested: 0, value: 0, pnl: 0, dayChange: 0, byClass: {}, byMember: {}, unpriced: 0, unpricedValue: 0, stale: 0, staleValue: 0, priced: 0 };
+    var t = { invested: 0, value: 0, pnl: 0, dayChange: 0, dayFlagged: 0, dayFlags: [], byClass: {}, byMember: {}, unpriced: 0, unpricedValue: 0, stale: 0, staleValue: 0, priced: 0 };
     rows.forEach(function (r) {
       if (r.type === 'stock') {
         if (r.m.priceSource === 'cost') { t.unpriced++; t.unpricedValue += r.value; }
@@ -278,6 +333,7 @@
         else t.priced++;
       }
       t.invested += r.invested; t.value += r.value; t.pnl += r.pnl; t.dayChange += r.dayChange;
+      if (r.m && r.m.dayFlag) { t.dayFlagged++; t.dayFlags.push(r.name); }
       t.byClass[r.cls] = (t.byClass[r.cls] || 0) + Math.max(0, r.value);
       t.byMember[r.member] = (t.byMember[r.member] || 0) + Math.max(0, r.value);
     });
@@ -1226,7 +1282,7 @@
     num: num, fmtINR: fmtINR, fmtShort: fmtShort, fmtNum: fmtNum, fmtPct: fmtPct,
     parseDate: parseDate, isoDate: isoDate, addMonths: addMonths, fmtDate: fmtDate, isMarketOpen: isMarketOpen, istNow: istNow,
     yahooSymbol: yahooSymbol, fdValue: fdValue, fdSolveRate: fdSolveRate, fdMaturityDate: fdMaturityDate, fdAmountAt: fdAmountAt,
-    stockMetrics: stockMetrics, mfMetrics: mfMetrics, otherMetrics: otherMetrics, holdingRow: holdingRow, summarize: summarize, fdInactive: fdInactive,
+    stockMetrics: stockMetrics, mfMetrics: mfMetrics, dayMove: dayMove, quoteIsCurrent: quoteIsCurrent, navIsCurrent: navIsCurrent, lastSessionKey: lastSessionKey, navDayKey: navDayKey, otherMetrics: otherMetrics, holdingRow: holdingRow, summarize: summarize, fdInactive: fdInactive,
     sortRows: sortRows, filterRows: filterRows, CLASS_LABEL: CLASS_LABEL, assetClass: assetClass,
     parseYahooChart: parseYahooChart, parseYahooSearch: parseYahooSearch, parseMfLatest: parseMfLatest, parseAmfiNav: parseAmfiNav,
     parseRss: parseRss, newsUrl: newsUrl, parseYahooSpark: parseYahooSpark, parseNewsJson: parseNewsJson, groupNewsUrl: groupNewsUrl, matchNewsSymbol: matchNewsSymbol, newsShortName: newsShortName, newsQuery: newsQuery, decodeEntities: decodeEntities,
