@@ -2,11 +2,11 @@
  * App shell + libraries: cache-first (precached on install, versioned).
  * Everything cross-origin (prices, NAVs, news, relays): not intercepted -> network only.
  * Bump VERSION whenever any shell file changes so clients pick up the new build. */
-var VERSION = 'fp-web-v2.8.0';
+var VERSION = 'fp-web-v2.8.2';
 var SHELL = [
   './', 'index.html', 'manifest.webmanifest',
   'css/app.css',
-  'js/core.js', 'js/vault.js', 'js/secure.js', 'js/sectors.js', 'js/analytics.js', 'js/net.js', 'js/livedata.js', 'js/charts.js', 'js/fdparse.js', 'js/app.js',
+  'js/core.js', 'js/vault.js', 'js/secure.js', 'js/sectors.js', 'js/analytics.js', 'js/net.js', 'js/livedata.js', 'js/charts.js', 'js/fdparse.js', 'js/ocrprep.js', 'js/fdmatch.js', 'js/app.js',
   'css/fonts/poppins-latin-400.woff2', 'css/fonts/poppins-latin-600.woff2', 'css/fonts/poppins-latin-700.woff2',
   'css/fonts/montserrat-latin-500.woff2', 'css/fonts/montserrat-latin-700.woff2', 'css/fonts/montserrat-latin-800.woff2',
   'lib/xlsx.full.min.js', 'lib/pdf.min.js', 'lib/pdf.worker.min.js',

@@ -592,7 +592,7 @@
     name: ['name', 'scrip name', 'scrip description', 'security description', 'instrument name', 'company', 'company name', 'security', 'security name', 'stock name', 'scheme', 'scheme name', 'fund', 'fund name', 'description', 'isin description', 'particulars'],
     isin: ['isin', 'isin code', 'isin no', 'isin number'],
     qty: ['qty', 'quantity', 'current qty', 'quantity held', 'holding qty', 'net balance', 'closing balance', 'closing qty', 'total quantity', 'settled qty', 'dp qty', 'demat qty', 'qty.', 'shares', 'no of shares', 'no. of shares', 'units', 'balance', 'current bal', 'free bal', 'holding', 'holdings', 'quantity available', 'total qty', 'net qty', 'available qty', 'balance units', 'closing balance'],
-    avg: ['avg rate', 'avg. rate', 'average rate', 'purchase rate', 'wap', 'weighted avg', 'weighted average price', 'cost rate', 'holding price', 'avg', 'avg.', 'avg cost', 'avg. cost', 'average cost', 'avg price', 'avg. price', 'average price', 'buy price', 'buy avg', 'buy avg.', 'cost price', 'purchase price', 'avg buy price', 'average buy price', 'buy rate', 'rate', 'avg rate', 'average'],
+    avg: ['avg rate', 'avg. rate', 'average rate', 'purchase rate', 'wap', 'weighted avg', 'weighted average price', 'cost rate', 'holding price', 'avg', 'avg.', 'avg cost', 'avg. cost', 'average cost', 'avg price', 'avg. price', 'avg.price', 'average price', 'buy price', 'buy avg', 'buy avg.', 'cost price', 'purchase price', 'avg buy price', 'average buy price', 'buy rate', 'rate', 'avg rate', 'average'],
     invested: ['invested', 'invested value', 'invested amount', 'investment', 'buy value', 'cost value', 'total cost', 'purchase value', 'cost', 'amount invested', 'amount'],
     ltp: ['market rate', 'closing rate', 'mkt rate', 'current rate', 'last traded price', 'previous close', 'ltp', 'cmp', 'current price', 'close', 'close price', 'closing price', 'market price', 'last price', 'nav', 'price'],
     value: ['holding value', 'total value', 'market val', 'value at cmp', 'current value', 'market value', 'cur. val', 'present value', 'value', 'valuation', 'mkt value'],
@@ -927,9 +927,28 @@
   function brokerLabels() { return BROKERS.map(function (b) { return b[0]; }).concat(CUSTOM.map(function (c) { return c.name; })).filter(function (v, i, a) { return a.indexOf(v) === i; }); }
   function brokerKind(label) { var b = BROKERS.filter(function (x) { return x[0] === label; })[0]; if (b) return b[2]; var c = CUSTOM.filter(function (x) { return x.name === label; })[0]; return c ? (c.kind || 'demat') : ''; }
   // Which broker / RTA a statement comes from: file name first, then the first part of its text
+  // 2.8.2: ICICI Direct app / web exports are named '<10-digit trading ID>_Eqportfolio.xls' (really a CSV) and carry
+  // the columns 'Symbol, Qty, Avg.Price, LTP, % change over prev close, ..., Realized Profit / Loss'.
+  var ICICI_FILE = /^(\d{8,12})_(eq|mf)?portfolio/i;
+  function iciciExport(fileName, text) {
+    if (ICICI_FILE.test(String(fileName || '').replace(/^.*[\\\/]/, ''))) return true;
+    var t = String(text || '').slice(0, 600).toLowerCase();
+    return /%\s*change over prev(\.|ious)? close/.test(t) && /reali[sz]ed profit\s*\/\s*loss/.test(t);
+  }
+  // facts the file name itself gives: { source, clientId }
+  function fileMeta(fileName) {
+    var m = {}, fn = String(fileName || '').replace(/^.*[\\\/]/, ''), mm = fn.match(ICICI_FILE);
+    if (mm) { m.source = 'ICICI Direct'; m.clientId = mm[1]; }
+    return m;
+  }
+  // family accounts recognised by their trading ID (kept as a hash, the number itself is not stored in the app)
+  var KNOWN_ACCOUNTS = { 'zrkpxf': { holder: 'VIMAL SINGH DUGAR HUF', source: 'ICICI Direct' } };
+  function idHash(id) { var h = 5381, s = String(id || '').replace(/\s+/g, ''); for (var i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0; return h.toString(36); }
+  function knownAccount(id) { return id ? (KNOWN_ACCOUNTS[idHash(id)] || null) : null; }
   function detectSource(fileName, text) {
     var fn = String(fileName || '').replace(/[_\-.]+/g, ' ');
     var i;
+    if (iciciExport(fileName, text)) return 'ICICI Direct';
     for (i = 0; i < BROKERS.length; i++) if (BROKERS[i][1].test(fn)) return BROKERS[i][0];
     for (i = 0; i < CUSTOM.length; i++) if (customRe(CUSTOM[i].name).test(fn)) return CUSTOM[i].name;
     var t = String(text || '').slice(0, 6000);
@@ -1290,7 +1309,7 @@
     tableToDrafts: tableToDrafts, tableAuto: tableAuto, parsePlainText: parsePlainText, pdfItemsToLines: pdfItemsToLines,
     cleanSymbol: cleanSymbol, guessType: guessType, FIELD_ALIASES: FIELD_ALIASES,
     uid: uid, viewClass: viewClass, emptyState: emptyState, validateBackup: validateBackup, migrate: migrate, STATE_VERSION: STATE_VERSION, suggestOrganise: suggestOrganise, orgBase: orgBase, brokerCanon: brokerCanon, sameSource: sameSource,
-    detectSource: detectSource, brokerLabels: brokerLabels, setCustomBrokers: setCustomBrokers, brokerKind: brokerKind, sheetMeta: sheetMeta, textMeta: textMeta, parseHoldingReport: parseHoldingReport, cleanSecName: cleanSecName, personNameGuess: personNameGuess, folderKindGuess: folderKindGuess, folderBrokerGuess: folderBrokerGuess,
+    detectSource: detectSource, fileMeta: fileMeta, knownAccount: knownAccount, idHash: idHash, brokerLabels: brokerLabels, setCustomBrokers: setCustomBrokers, brokerKind: brokerKind, sheetMeta: sheetMeta, textMeta: textMeta, parseHoldingReport: parseHoldingReport, cleanSecName: cleanSecName, personNameGuess: personNameGuess, folderKindGuess: folderKindGuess, folderBrokerGuess: folderBrokerGuess,
     ENTITIES: ENTITIES, entityGuess: entityGuess, personKey: personKey, holdingKey: holdingKey, mergeDrafts: mergeDrafts, snapshotDiff: snapshotDiff,
     parseNseQuote: parseNseQuote, parseBseHeader: parseBseHeader, parseBseSearch: parseBseSearch, parseIstStamp: parseIstStamp,
     isIsin: isIsin, isCodeLike: isCodeLike, knownName: knownName, stockName: stockName, stockLabel: stockLabel, needsName: needsName, setNameMap: setNameMap, KNOWN_NAMES: KNOWN_NAMES,

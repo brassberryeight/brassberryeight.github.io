@@ -1,4 +1,4 @@
-# Dugar Portfolio (web app) v2.8.0
+# Dugar Portfolio (web app) v2.8.2
 
 **Dugar Portfolio** · Dugar Family Portfolio
 
@@ -14,6 +14,21 @@ Family portfolio tracker (stocks, MFs, FDs, PPF/EPF/NPS…). Static PWA: all dat
 - **New in 2.7.9:** Reports › *New listings* (stocks you hold that listed in the last 12 months: listing date, approx. listing price = first month close, 1-month return, return since listing, your return).
 - **New in 2.7.9:** *Not trading* virtual folder (Reports, Menu, side menu): stocks with no price found, no trade for 90 days or zero volume for 3 months, with the reason; optional move into a real "Not trading" sub-folder (Undo kept) and a manual value per share.
 - **New in 2.7.9:** *Themes* section (Menu › Themes, top of Settings) with *Mint* and *Midnight* theme kits; optional 5-slot *Side panel* of shortcuts (Menu › Side panel); folder and person rows on Home tinted green / red by overall return (Heat data style).
+
+## New in 2.8.2
+- ICICI Direct holdings export (the '<trading ID>_Eqportfolio.xls' file from the ICICI Direct app) imports correctly: it is recognised as ICICI Direct (before, a GROWW share in the list made it look like a Groww statement), the trading ID is read from the file name and the average price column ('Avg.Price') is read directly.
+- Vimal Singh Dugar HUF's ICICI Direct account is recognised from its trading ID: the import suggests Vimal Singh Dugar HUF and his ICICI Direct account (or offers to create them), so the next export goes into the right place in two taps.
+- Broker detection reads only the statement's heading lines, never the stock names in the rows.
+
+## New in 2.8.1
+- **FD scan reads tables.** Why only the FD number was filled on the Union Bank *Term Deposit Advice*: its values sit in a table row under a header (`TDR a/c No. | Tenure | Interest Rate | Principal Amt | Value Date | Maturity Date | Maturity Value`) in small light-grey italics. The 2.8.0 parser only read a value on the same line as its label, and tesseract skipped the faint row on the raw screenshot altogether (it read only the black text: bank, FD number, advice date). Now `js/fdparse.js` finds value rows (≥ 3 typed values: dates, amounts, rate, tenure, long id), looks up to 3 lines above for the header (labels may wrap: *Principal / Amt*, *Maturity / Date*) and maps values to columns by type and order (two dates → start / maturity, two amounts → principal / maturity value, one amount → its label); with tesseract word boxes it also maps each value to the header words standing above it (`tablesFromWords`). Mapped values become canonical `Label : value` lines that the existing same-line rules read, so the old label logic still works.
+- **Image clean-up before OCR** (`js/ocrprep.js`, pure functions, also run in node tests): crop to the document (drops dark phone status / navigation bars and the viewer's grey surround), upscale to ~2400 px wide, stretch contrast, remove table borders (they made tesseract read bold header cells as garbage) and either gamma-darken (`gray`) or adaptive-threshold (`bin`, Bradley local mean). Scan passes (`FD_PASSES` in `js/app.js`): gray 2400 px block mode → gray 3000 px sparse / cell mode → sharpened black-and-white → original image; it stops as soon as principal, maturity amount, rate, start and maturity date are all found, and merges passes (`FdParse.mergeResults`: pass with most fields first, gaps filled from the others, a value two passes agree on wins).
+- **PDFs** use the pdf.js text layer with positions (exact text, no OCR); only a PDF without text is rendered and OCR'd.
+- **Dates** YYYY-MM-DD (also `.` or `/`), DD-MM-YYYY, DD/MM/YYYY, DD Mon YYYY, DD-Mon-YY; the advice / print `Date:` is never the start date. **Tenure** `456 days 0 month 0 year`, `2 Years`, `24 months`, `1 year 3 months 10 days`, `1Y 3M` (OCR's `Omonth` = `0 month`). Start + maturity dates win; a printed tenure that disagrees is shown as a warning. **Amounts**: a plain 9+ digit number (CIF 217850089, account numbers) is never an amount; a rate whose decimal point OCR dropped (`67`) is accepted as 6.7 only when the principal and maturity amounts confirm it.
+- **Scan result in the form**: ✓ / ✗ chips for bank, principal, rate, start, maturity date, maturity amount and FD no.; fields not found are outlined in orange (*not found on receipt*) until filled.
+- **FDs as a tree**: *Fixed deposits* lists Person › Bank sub-account › FDs (`FdMatch.buildTree`), each person and bank row with the FD count and principal / value today / maturity totals; tap to expand / collapse (remembered on the device). Grouping uses the FD's stored folder → person and its bank (normalised only for display). Matured – not redeemed FDs stay in their bank with the badge; redeemed / renewed stay in their own list.
+- **Auto-filing new FDs** (`js/fdmatch.js`): the *File this FD under* box in the Add FD form is prefilled with the receipt holder (or the picked folder's person) and the bank. The name is matched to a person case-insensitively, ignoring titles, extra spaces, word order and initials (*INDRA DEVI DUGAR* = *Indra Devi Dugar* = *I D Dugar*); the bank to that person's bank sub-account by normalised name (*Union Bank* = *UBI* = *Union Bank of India*; *HDFC* = *HDFC Bank Ltd*). A missing person or sub-account (`kind: 'fd'`, `broker` = bank, name *Person · Bank*) is shown as ➕ new and created on *Add* when the box is ticked. Stored FDs and backups are not changed. Test: `node tests/fdmatch.test.js`.
+- **Real OCR fixtures**: `tests/fixtures/ubi-advice-*.txt` / `.words.json` are tesseract 5 output (bundled `lib/ocr` eng model) of the user's screenshot after the same preprocessing; regenerate by decoding the image to RGBA, running `OcrPrep.prepare` with each `FD_PASSES` option and `tesseract <img> out --psm N -c preserve_interword_spaces=1 -c tessedit_create_tsv=1 -c tessedit_create_txt=1`.
 
 ## New in 2.8.0
 - **Themes section.** Its own screen (`tab = 'themes'`): side-menu entry (marked NEW), a *Themes* button in the bottom bar, a quick tile, *All themes ›* at the top of Settings; the drawer's 🎨 Themes tool and the side panel open it too. Preview tiles for every theme kit plus the other colour themes.
@@ -50,7 +65,7 @@ Family portfolio tracker (stocks, MFs, FDs, PPF/EPF/NPS…). Static PWA: all dat
 
 ## Releasing an update
 1. Change the files.
-2. Bump `APP_VERSION` in `js/app.js`, `VERSION` in `sw.js`, and `version` (+ notes) in `version.json` to the same number. Add any new file to the `SHELL` list in `sw.js` so it works offline. Run `node --check` on the JS files and `node tests/fdparse.test.js && node tests/daychange.test.js`.
+2. Bump `APP_VERSION` in `js/app.js`, `VERSION` in `sw.js`, and `version` (+ notes) in `version.json` to the same number. Add any new file to the `SHELL` list in `sw.js` so it works offline. Run `node --check` on the JS files and `node tests/fdparse.test.js && node tests/fdmatch.test.js && node tests/daychange.test.js`.
 3. Commit / push. Installed apps show "Update available"; tapping Update now refreshes the app files (portfolio data is kept).
 
 ## What's new in 2.3.0

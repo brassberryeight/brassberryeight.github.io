@@ -1,14 +1,38 @@
 {
-  "version": "2.8.0",
+  "version": "2.8.2",
   "notes": [
-    "Themes now has its own place: a 'Themes' entry (marked NEW) in the side menu, a Themes button in the bottom bar, a Themes quick tile, and 'All themes' at the top of Settings. The screen shows a preview tile for every theme kit; tap one to apply it.",
-    "Two new full theme kits: Atom (charcoal top band and balance card, white rounded cards, mint-to-teal buttons, outline icons, Poppins font) and Gadget (deep navy panels, white cards, green buttons, orange and purple icon chips, pill-shaped inputs, Montserrat font). The fonts are built into the app, so they work offline.",
-    "New + button on every screen: tap it for Add stock, Add mutual fund, Add FD, Other asset (PPF, EPF, NPS, gold, bonds, property, crypto) or Import statement. It sits above the bottom bar and follows the theme.",
-    "FDs: a matured FD is never closed by itself any more. It stays in net worth and every total at its maturity value, marked 'Matured – not redeemed', until you mark it Redeemed (paid out) or Renewed. 'Closed (paid out)' is now called 'Redeemed'.",
-    "FD receipt scan: amounts are read from the same row as 'Maturity Amount' (INR / Rs / ₹, commas, decimals). Years, dates, PIN codes, phone, account and FD numbers are no longer taken as amounts, so a receipt no longer fills 2027 as the maturity amount. When no principal is printed it is worked out from the maturity amount, rate and tenure (quarterly compounding).",
-    "Fix: today's profit could show lakhs too much. A missing previous close (saved as empty) was read as 0, so the whole value of a stock or fund counted as today's gain. Today's change now counts only qty × (price − previous close) from today's quotes; stale quotes, old NAVs, FDs, PPF, EPF and property add nothing, and any single holding moving more than 25% in a day is left out and flagged."
+    "ICICI Direct holdings export (the '<trading ID>_Eqportfolio.xls' file from the ICICI Direct app) imports correctly: it is recognised as ICICI Direct (before, a GROWW share in the list made it look like a Groww statement), the trading ID is read from the file name and the average price column ('Avg.Price') is read directly.",
+    "Vimal Singh Dugar HUF's ICICI Direct account is recognised from its trading ID: the import suggests Vimal Singh Dugar HUF and his ICICI Direct account (or offers to create them), so the next export goes into the right place in two taps.",
+    "Broker detection reads only the statement's heading lines, never the stock names in the rows.",
+    "FD receipt scan reads tables now. Receipts like the Union Bank 'Term Deposit Advice' print the values in a row under a header (TDR a/c No. | Tenure | Interest Rate | Principal Amt | Value Date | Maturity Date | Maturity Value). The scanner finds that row and fills principal, rate, start date, maturity date, maturity value and FD number from it, even when a label wraps over two lines.",
+    "Sharper scanning of faint print: before reading a photo or screenshot the app crops the phone's status / navigation bars and the grey viewer background, enlarges small images, boosts contrast, removes table lines and, when something is still missing, reads the page again in other ways (table cells, sharpened black-and-white) and combines the results. Light-grey italic values that were skipped before are now read.",
+    "PDF receipts are read from the PDF's own text (exact, no OCR); only scanned PDFs are OCR'd.",
+    "Dates in YYYY-MM-DD, DD-MM-YYYY, DD/MM/YYYY, DD Mon YYYY and DD-Mon-YY; the advice / print 'Date:' is ignored. Tenure like '456 days 0 month 0 year', '2 Years', '24 months', '1 year 3 months 10 days'. When the printed tenure does not match the dates you get a warning. CIF and account numbers are never taken as amounts.",
+    "After a scan the form shows which fields were found (✓ / ✗) and marks the empty ones in orange so you know what to fill in.",
+    "Fixed deposits are shown as a tree: Person › Bank › FDs, each person and bank with the number of FDs and totals for principal, value today and maturity. Tap a row to open or close it. Matured FDs that are not redeemed stay in their bank with the badge.",
+    "New FDs are filed automatically under the holder and the bank: the name on the receipt (e.g. INDRA DEVI DUGAR) is matched to your person (any case, extra spaces, initials or word order), and the bank to that person's bank sub-account ('Union Bank', 'UBI' and 'Union Bank of India' are the same; so are 'HDFC' and 'HDFC Bank Ltd'). If the person or bank sub-account does not exist yet, the form shows it, prefilled and editable, and creates it when you tap Add. Existing FDs and backups are unchanged; bank names are only tidied for display."
   ],
   "history": [
+    {
+      "version": "2.8.2",
+      "notes": [
+        "ICICI Direct holdings export (the '<trading ID>_Eqportfolio.xls' file from the ICICI Direct app) imports correctly: it is recognised as ICICI Direct (before, a GROWW share in the list made it look like a Groww statement), the trading ID is read from the file name and the average price column ('Avg.Price') is read directly.",
+        "Vimal Singh Dugar HUF's ICICI Direct account is recognised from its trading ID: the import suggests Vimal Singh Dugar HUF and his ICICI Direct account (or offers to create them), so the next export goes into the right place in two taps.",
+        "Broker detection reads only the statement's heading lines, never the stock names in the rows."
+      ]
+    },
+    {
+      "version": "2.8.1",
+      "notes": [
+        "FD receipt scan reads tables now. Receipts like the Union Bank 'Term Deposit Advice' print the values in a row under a header (TDR a/c No. | Tenure | Interest Rate | Principal Amt | Value Date | Maturity Date | Maturity Value). The scanner finds that row and fills principal, rate, start date, maturity date, maturity value and FD number from it, even when a label wraps over two lines.",
+        "Sharper scanning of faint print: before reading a photo or screenshot the app crops the phone's status / navigation bars and the grey viewer background, enlarges small images, boosts contrast, removes table lines and, when something is still missing, reads the page again in other ways (table cells, sharpened black-and-white) and combines the results. Light-grey italic values that were skipped before are now read.",
+        "PDF receipts are read from the PDF's own text (exact, no OCR); only scanned PDFs are OCR'd.",
+        "Dates in YYYY-MM-DD, DD-MM-YYYY, DD/MM/YYYY, DD Mon YYYY and DD-Mon-YY; the advice / print 'Date:' is ignored. Tenure like '456 days 0 month 0 year', '2 Years', '24 months', '1 year 3 months 10 days'. When the printed tenure does not match the dates you get a warning. CIF and account numbers are never taken as amounts.",
+        "After a scan the form shows which fields were found (✓ / ✗) and marks the empty ones in orange so you know what to fill in.",
+        "Fixed deposits are shown as a tree: Person › Bank › FDs, each person and bank with the number of FDs and totals for principal, value today and maturity. Tap a row to open or close it. Matured FDs that are not redeemed stay in their bank with the badge.",
+        "New FDs are filed automatically under the holder and the bank: the name on the receipt (e.g. INDRA DEVI DUGAR) is matched to your person (any case, extra spaces, initials or word order), and the bank to that person's bank sub-account ('Union Bank', 'UBI' and 'Union Bank of India' are the same; so are 'HDFC' and 'HDFC Bank Ltd'). If the person or bank sub-account does not exist yet, the form shows it, prefilled and editable, and creates it when you tap Add. Existing FDs and backups are unchanged; bank names are only tidied for display."
+      ]
+    },
     {
       "version": "2.8.0",
       "notes": [

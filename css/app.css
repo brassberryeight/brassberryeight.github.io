@@ -1700,3 +1700,29 @@ html[data-theme="atom"] .kpi small, html[data-theme="atom"] .hero .lbl, html[dat
 .fd-acts > .grow { flex: 1 1 100%; min-width: 0; }
 html[data-theme="gadget"] .drawer .ds-chip.on, html[data-theme="gadget"] .drawer .chip.on { background: #1aa37a; border-color: #1aa37a; color: #fff; }
 .thp-gadget .thp-m .l1 { right: 50%; }
+
+/* 2.8.1: FD scan - found / missing fields */
+.field.scan-hit input { border-color: color-mix(in srgb, var(--gain, #1a9e5c) 60%, transparent); }
+.field.scan-miss input, .field.scan-miss select { border: 2px solid var(--warn, #e08a00); background: color-mix(in srgb, var(--warn, #e08a00) 10%, transparent); }
+.field.scan-miss label::after { content: ' · not found on receipt'; color: var(--warn, #e08a00); font-weight: 600; font-size: 11px; }
+.scan-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 4px; }
+.scan-chips .chip { font-size: 12px; padding: 3px 9px; border-radius: 999px; cursor: default; }
+.scan-chips .chip.ok { background: color-mix(in srgb, var(--gain, #1a9e5c) 15%, transparent); color: var(--gain, #1a9e5c); }
+.scan-chips .chip.miss { background: color-mix(in srgb, var(--warn, #e08a00) 18%, transparent); color: var(--warn, #e08a00); font-weight: 600; }
+/* 2.8.1: FD filing box in the form */
+.fd-filing { margin: 4px 0 12px; border: 1px dashed var(--line); }
+.fd-filing.off #ff_plan { opacity: .5; text-decoration: line-through; }
+/* 2.8.1: FDs tree Person > Bank > FDs */
+.fd-tree { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+.fd-tp { border: 1px solid var(--line); border-radius: 14px; padding: 6px; }
+.fd-tkids { display: flex; flex-direction: column; gap: 6px; padding: 4px 0 4px 14px; }
+.fd-tb { border-left: 3px solid var(--accent); border-radius: 10px; padding-left: 6px; }
+.fd-tb .fd-grid { margin-top: 6px; }
+.fd-tnode { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; width: 100%; text-align: left; background: var(--card2); color: inherit; border: 0; border-radius: 10px; padding: 9px 10px; cursor: pointer; font: inherit; }
+.fd-tnode.lvl1 { font-weight: 700; }
+.fd-tnode.lvl2 { background: transparent; }
+.fd-tcaret { width: 14px; flex: none; opacity: .7; }
+.fd-tname { flex: 1 1 160px; min-width: 0; }
+.fd-tname small { display: block; font-weight: 400; opacity: .7; font-size: 12px; }
+.fd-tsum { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; font-weight: 400; opacity: .9; }
+.fd-tsum b { font-weight: 700; }

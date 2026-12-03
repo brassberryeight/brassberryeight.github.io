@@ -6,7 +6,7 @@
   var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
   var UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
   var STATE_KEY = 'fp_state_v1', CACHE_KEY = 'fp_cache_v1';
-  var APP_VERSION = '2.8.0';
+  var APP_VERSION = '2.8.2';
   var Bridge = window.AndroidBridge || null;
   // Web build: no native bridge, so HTTP goes through js/net.js (CORS relays, queue, cache)
   var WEB = !(Bridge && Bridge.httpGet) && !!window.WebNet;
@@ -2370,6 +2370,7 @@
       } else if (type === 'fd') {
         x += fdScanHtml(h);
         x += fld('Bank / institution', inp('f_bank', h.bank, 'text', 'placeholder="SBI, HDFC Bank, Post Office…"'));
+        if (isNew) x += '<div class="card soft fd-filing" id="fd_filing"></div>';
         x += '<div class="grid2">' + fld('Principal (₹)', inp('f_p', h.principal, 'number', 'inputmode="decimal" step="any"')) + fld('Interest rate (% p.a.)', inp('f_rate', h.rate, 'number', 'inputmode="decimal" step="any"')) + '</div>';
         x += '<div class="grid2">' + fld('Start date', inp('f_start', h.startDate || C.isoDate(new Date()), 'date')) + fld('Compounding', '<select id="f_comp">' + [['quarterly', 'Quarterly'], ['monthly', 'Monthly'], ['half-yearly', 'Half-yearly'], ['yearly', 'Yearly'], ['simple', 'Simple interest']].map(function (o) { return '<option value="' + o[0] + '"' + ((h.compounding || 'quarterly') === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select>') + '</div>';
         x += '<div class="grid2">' + fld('Tenure (months)', inp('f_tm', h.tenureMonths, 'number', 'inputmode="numeric"')) + fld('+ days', inp('f_td', h.tenureDays, 'number', 'inputmode="numeric"')) + '</div>';
@@ -2400,8 +2401,9 @@
       body.innerHTML = x;
       var g = function (id) { var e = $('#' + id, body); return e ? e.value.trim() : ''; };
       var pos = h.position || 'long';
-      var scanSt = { files: [] };
+      var scanSt = { files: [], autoFile: type === 'fd' && isNew };
       if (type === 'fd') bindFdScan(body, h, scanSt);
+      if (type === 'fd' && isNew) bindFdFiling(body, scanSt);
 
       function preview() {
         var p = $('#f_prev', body); if (!p) return;
@@ -2484,6 +2486,7 @@
           h.subtype = g('f_sub'); h.name = g('f_name'); h.invested = +g('f_inv') || 0; h.currentValue = g('f_cur') === '' ? '' : +g('f_cur'); h.date = g('f_date'); h.qty = g('f_qty') === '' ? '' : +g('f_qty'); h.notes = g('f_notes');
           if (!h.name && !h.invested) return toast('Add a name and amount');
         }
+        if (type === 'fd' && scanSt.fileFd) { var fdm = scanSt.fileFd(); if (fdm) h.memberId = fdm; } // 2.8.1 auto-filing (after validation)
         var i = S.holdings.findIndex(function (x) { return x.id === h.id; });
         if (i >= 0) S.holdings[i] = h; else S.holdings.push(h);
         save();
@@ -2661,9 +2664,16 @@
       return { drafts: C.parsePlainText(text), source: f.name, rawText: text, meta: C.textMeta(text) };
     });
     p.then(function (res) {
-      var sample = res.rawText || (res.table || []).slice(0, 25).map(function (r) { return (r || []).join(' '); }).join('\n');
+      // 2.8.2: for a table read only the lines above and incl. the header, so a stock symbol in the rows (GROWW, ANGELONE…)
+      // is never taken for the broker
+      var hIdx = typeof res.headerIdx === 'number' && res.headerIdx >= 0 ? res.headerIdx + 1 : 25;
+      var sample = res.rawText || (res.table || []).slice(0, hIdx).map(function (r) { return (r || []).join(' '); }).join('\n');
       res.detected = C.detectSource(f.name, sample);
       res.fileName = f.name;
+      res.meta = res.meta || {};
+      var fm = C.fileMeta(f.name); if (fm.clientId && !res.meta.clientId) res.meta.clientId = fm.clientId;
+      var ka = C.knownAccount(res.meta.clientId);
+      if (ka) { if (!res.meta.holder) res.meta.holder = ka.holder; if (!res.detected) res.detected = ka.source; }
       if (!res.drafts.length && !res.table && !res.rawText) return toast('No holdings found in this file');
       if (res.drafts.some(function (d) { return d.memberName; })) return openPreview(res);
       whoWhereStep(res, function (mid, src) { res.memberId = mid; res.detected = src; res.chosen = true; openPreview(res); });
@@ -4300,6 +4310,99 @@
   function ocrCanvas(c, onProg) {
     return getOcrWorker().then(function (w) { ocrProg = onProg; return w.recognize(c); }).then(function (r) { ocrProg = null; return (r && r.data && r.data.text) || ''; });
   }
+  // 2.8.1: one OCR pass with a page-segmentation mode; returns text + word boxes (for table columns)
+  function ocrPass(c, psm, onProg) {
+    return getOcrWorker().then(function (w) {
+      ocrProg = onProg;
+      var setP = function (m) { return Promise.resolve(w.setParameters ? w.setParameters({ tessedit_pageseg_mode: m }) : 0).catch(function () { }); };
+      return setP(psm).then(function () { return w.recognize(c, {}, { text: true, blocks: true }); })
+        .then(function (r) { ocrProg = null; return setP('3').then(function () { var d = (r && r.data) || {}; return { text: d.text || '', words: FP.wordsOf(d) }; }); },
+          function (e) { ocrProg = null; return setP('3').then(function () { throw e; }); });
+    });
+  }
+  // 2.8.1: clean a page image up for OCR (js/ocrprep.js): crop dark status / navigation bars and the viewer's grey
+  // surround, upscale to ~2400 px wide, stretch contrast, then either an adaptive threshold ('bin') or a gamma
+  // darkening ('gray') so light-grey italic table values become readable. Table borders are removed.
+  function prepCanvas(src, opts) {
+    var g0 = src.getContext('2d').getImageData(0, 0, src.width, src.height);
+    var r = OcrPrep.prepare(OcrPrep.toGray(g0.data, src.width, src.height), src.width, src.height, opts);
+    var c = document.createElement('canvas'); c.width = r.w; c.height = r.h;
+    var cx = c.getContext('2d'), id = cx.createImageData(r.w, r.h); OcrPrep.grayToRgba(r.g, id.data); cx.putImageData(id, 0, 0);
+    return c;
+  }
+  // passes tried in order until every core FD field is found; tuned on real Union Bank advice screenshots
+  var FD_PASSES = [
+    { mode: 'gray', targetW: 2400, psm: '3', label: 'reading the page' },
+    { mode: 'gray', targetW: 3000, maxScale: 4, psm: '11', label: 'reading the table cells' },
+    { mode: 'bin', targetW: 2000, psm: '3', label: 'sharpened scan' },
+    { raw: true, psm: '3', label: 'original image' }
+  ];
+  function fdComplete(r) { return r && (r.principal > 0 && !r.principalDerived) && r.maturityAmount > 0 && r.rate > 0 && r.startDate && r.maturityDate; }
+  /* scan FD receipt page images (canvases) -> { result, text, passes }. Each pass is parsed with its word boxes; results
+   * are merged (pass with most fields first, gaps filled from the others, a value two passes agree on wins). */
+  function scanFdCanvases(canvases, onStatus) {
+    var results = [], texts = [], i = 0;
+    function next() {
+      if (i >= FD_PASSES.length) return done();
+      var ps = FD_PASSES[i++], k = 0, txt = '', words = [], ch = Promise.resolve();
+      canvases.forEach(function (src, pi) {
+        ch = ch.then(function () {
+          var c = ps.raw ? src : prepCanvas(src, ps);
+          return ocrPass(c, ps.psm, function (p) { onStatus('Scan ' + i + '/' + FD_PASSES.length + ' · ' + ps.label + (canvases.length > 1 ? ' · page ' + (pi + 1) : '') + ' · ' + p + '%'); });
+        }).then(function (o) { k++; txt += o.text + '\n'; words = words.concat(o.words.map(function (w) { return Object.assign({}, w, { y0: w.y0 + pi * 1e5, y1: w.y1 + pi * 1e5 }); })); });
+      });
+      return ch.then(function () {
+        var r = parseFdText(txt, { words: words }); r.passLabel = ps.label; results.push(r); texts.push('— ' + ps.label + ' —\n' + txt.trim());
+        if (fdComplete(FP.mergeResults(results))) return done();
+        return next();
+      }, function (e) { if (!results.length && i >= FD_PASSES.length) throw e; return next(); });
+    }
+    function done() { return { result: FP.mergeResults(results), text: texts.join('\n\n'), passes: results.length }; }
+    return next();
+  }
+  function fileToCanvas(file) { return imageToCanvas(file, 4000); }
+  // PDF text layer with positions (exact text, no OCR): lines + word boxes in top-down page coordinates
+  function pdfTextWords(file) {
+    var lib = window.pdfjsLib; if (!lib) return Promise.reject(new Error('PDF reader not loaded'));
+    lib.GlobalWorkerOptions.workerSrc = 'lib/pdf.worker.min.js';
+    return readAsArrayBuffer(file).then(function (buf) {
+      var task = lib.getDocument({ data: new Uint8Array(buf), isEvalSupported: false });
+      task.onPassword = function (cb) { var pw = window.prompt('This PDF is password-protected. Enter the password:'); if (pw === null) { task.destroy(); return; } cb(pw); };
+      return task.promise;
+    }).then(function (pdf) {
+      var words = [], lines = [], off = 0, ch = Promise.resolve();
+      for (var n = 1; n <= Math.min(pdf.numPages, 5); n++) (function (k) {
+        ch = ch.then(function () { return pdf.getPage(k); }).then(function (pg) {
+          var vp = pg.getViewport({ scale: 1 });
+          return pg.getTextContent().then(function (tc) {
+            lines = lines.concat(C.pdfItemsToLines(tc.items));
+            tc.items.forEach(function (it) {
+              if (!it.str || !it.str.trim()) return; var t = it.transform, hgt = Math.abs(t[3]) || it.height || 10;
+              // one box per item; split items on runs of spaces so table cells keep their own x
+              var x = t[4], cw = (it.width || it.str.length * hgt * 0.5) / Math.max(1, it.str.length);
+              it.str.split(/(\s+)/).forEach(function (part) { if (part.trim()) words.push({ text: part, x0: x, x1: x + part.length * cw, y0: off + vp.height - t[5] - hgt, y1: off + vp.height - t[5] }); x += part.length * cw; });
+            });
+            off += vp.height + 50;
+          });
+        });
+      })(n);
+      return ch.then(function () { return { text: lines.join('\n'), words: words }; });
+    });
+  }
+  // FD receipt -> parsed result. PDF: text layer first (exact), OCR only for a scanned PDF. Photo: multi-pass OCR.
+  function scanFdFile(file, onStatus) {
+    var isPdf = /pdf/i.test(file.type) || /\.pdf$/i.test(file.name || '');
+    if (isPdf) {
+      onStatus('Reading PDF…');
+      return pdfTextWords(file).then(function (o) {
+        if (o.text.replace(/\s/g, '').length >= 40) { var r = parseFdText(o.text, { words: o.words }); r.fromPdfText = true; return { result: r, text: o.text, passes: 0 }; }
+        onStatus('Scanned PDF · starting scanner…');
+        return pdfToCanvases(file, 3).then(function (cs) { return scanFdCanvases(cs, onStatus); });
+      });
+    }
+    onStatus('Starting scanner…');
+    return fileToCanvas(file).then(function (c) { return scanFdCanvases([c], onStatus); });
+  }
   function pdfToCanvases(file, maxPages) {
     var lib = window.pdfjsLib; if (!lib) return Promise.reject(new Error('PDF reader not loaded'));
     lib.GlobalWorkerOptions.workerSrc = 'lib/pdf.worker.min.js';
@@ -4349,6 +4452,54 @@
       '<input type="file" id="fd_file" accept="application/pdf,image/*" hidden><input type="file" id="fd_cam" accept="image/*" capture="environment" hidden>' +
       '<div id="fd_scan_out" class="hint mt"></div><div id="fd_docs" class="mt"></div></div>';
   }
+  // 2.8.1: file a new FD under the holder (person) and the bank (bank sub-account of that person). The plan is shown in
+  // the form, prefilled and editable; a missing person or bank sub-account is created on Add only when ticked.
+  function bindFdFiling(body, st) {
+    var box = $('#fd_filing', body); if (!box) return;
+    var M = window.FdMatch, edited = { p: false, b: false };
+    var folderPerson = function () { var pp = personOf($('#f_member', body).value); return pp ? pp.name : ''; };
+    box.innerHTML = '<b>📂 File this FD under</b><div class="grid2 mt">' + fld('Person (holder)', '<input id="ff_person" list="ff_plist" autocomplete="off"><datalist id="ff_plist">' + (S.persons || []).map(function (pp) { return '<option value="' + esc(pp.name) + '">'; }).join('') + '</datalist>') + fld('Bank', inp('ff_bank', '', 'text', 'autocomplete="off"')) + '</div>' +
+      '<div id="ff_plan" class="hint"></div><label class="row gap small mt"><input type="checkbox" id="ff_on" checked> File automatically (creates the person / bank sub-account if needed)</label>';
+    var pi = $('#ff_person', box), bi = $('#ff_bank', box), on = $('#ff_on', box);
+    pi.value = folderPerson(); bi.value = $('#f_bank', body).value;
+    function plan() {
+      var nm = pi.value.trim(), bk = bi.value.trim(), p = nm ? M.matchPerson(nm, S.persons) : null;
+      var f = p && bk ? M.findBankFolder(S.members, p.id, bk) : null;
+      return { name: nm, bank: bk, bankName: M.bankName(bk) || bk, person: p, folder: f };
+    }
+    function draw() {
+      var pl = plan(), t;
+      if (!pl.name) t = 'Type the holder’s name to file it.';
+      else if (!pl.bank) t = (pl.person ? '✓ ' + esc(pl.person.name) : '➕ New person <b>' + esc(M.titleCase(pl.name)) + '</b>') + ' › type the bank.';
+      else t = (pl.person ? '✓ <b>' + esc(pl.person.name) + '</b>' : '➕ New person <b>' + esc(M.titleCase(pl.name)) + '</b>') + ' › ' +
+        (pl.folder ? '✓ <b>' + esc(pl.folder.name) + '</b>' : '➕ New bank sub-account <b>' + esc((pl.person ? pl.person.name : M.titleCase(pl.name)) + ' · ' + pl.bankName) + '</b>');
+      $('#ff_plan', box).innerHTML = t;
+      box.classList.toggle('off', !on.checked);
+    }
+    pi.oninput = function () { edited.p = true; draw(); }; bi.oninput = function () { edited.b = true; draw(); }; on.onchange = draw;
+    $('#f_bank', body).addEventListener('input', function () { if (!edited.b) { bi.value = this.value; draw(); } });
+    $('#f_member', body).addEventListener('change', function () { if (!edited.p && !st.holder) { pi.value = folderPerson(); draw(); } });
+    st.onScan = function (r) {
+      if (r.holder && !edited.p) { var mp = M.matchPerson(r.holder, S.persons); pi.value = mp ? mp.name : M.titleCase(r.holder); }
+      if (r.bank && !edited.b) bi.value = r.bank;
+      draw();
+    };
+    // called on Add: returns the folder id to use (creating person / sub-account), or '' to keep the folder picked
+    st.fileFd = function () {
+      if (!on.checked) return '';
+      var pl = plan(); if (!pl.name) return '';
+      var p = pl.person || newMainPerson(M.titleCase(pl.name));
+      if (!pl.bank) { var anyFd = personFolders(p.id).filter(function (m) { return m.kind === 'fd'; })[0]; return anyFd ? anyFd.id : (personFolders(p.id)[0] || {}).id || ''; }
+      var f = M.findBankFolder(S.members, p.id, pl.bank);
+      if (!f) {
+        var used = {}; S.members.forEach(function (x) { used[x.color] = 1; });
+        f = { id: C.uid(), name: p.name + ' · ' + pl.bankName, relation: p.relation || '', color: Charts.PALETTE.filter(function (c) { return !used[c]; })[0] || Charts.PALETTE[S.members.length % Charts.PALETTE.length], personId: p.id, kind: 'fd', broker: pl.bankName };
+        S.members.push(f); toast('New sub-account: ' + f.name);
+      }
+      return f.id;
+    };
+    draw();
+  }
   function bindFdScan(body, h, st) {
     var out = $('#fd_scan_out', body);
     var setV = function (id, v) { var e = $('#' + id, body); if (e && v !== undefined && v !== null && v !== '' && !(typeof v === 'number' && isNaN(v))) { e.value = v; e.dispatchEvent(new Event('input', { bubbles: true })); } };
@@ -4357,27 +4508,37 @@
       if (file.size > 25 * 1048576) return toast('File is over 25 MB');
       st.files.push(file);
       out.innerHTML = '⏳ Reading ' + esc(file.name || 'file') + '…';
-      fileToText(file, function (msg) { out.textContent = '⏳ ' + msg; }).then(function (text) {
-        var r0 = parseFdText(text);
-        if (/^image\//.test(file.type || '') && !(r0.maturityAmount > 0 && r0.rate > 0)) { out.textContent = '⏳ Reading the table again…'; return ocrSparse(file).then(function (t2) { return t2 + '\n' + text; }, function () { return text; }); }
-        return text;
-      }).then(function (text) {
-        var r = parseFdText(text), got = [];
+      scanFdFile(file, function (msg) { out.textContent = '⏳ ' + msg; }).then(function (sc) {
+        var r = sc.result, text = sc.text, got = [];
         if (r.bank) { setV('f_bank', r.bank); got.push('bank'); }
         if (r.principal) { setV('f_p', r.principal); got.push((r.principalDerived ? 'principal (calculated, edit if different) ' : 'principal ') + C.fmtINR(r.principal, 0)); }
-        if (r.rate) { setV('f_rate', r.rate); got.push(r.rate + '%'); }
+        if (r.rate) { setV('f_rate', r.rate); got.push(r.rate + '%' + (r.rateGuessed ? ' (check: decimal point read from the amounts)' : '')); }
         if (r.startDate) { setV('f_start', isoDay(r.startDate)); got.push('start ' + fmtLocal(r.startDate)); }
         if (r.maturityDate) { setV('f_mdate', isoDay(r.maturityDate)); got.push('maturity ' + fmtLocal(r.maturityDate)); }
         if (r.tenureMonths !== undefined) { setV('f_tm', r.tenureMonths); setV('f_td', r.tenureDays || 0); }
-        if (r.compounding) { var sc = $('#f_comp', body); if (sc) { sc.value = r.compounding; sc.dispatchEvent(new Event('change', { bubbles: true })); } }
+        if (r.compounding) { var sc2 = $('#f_comp', body); if (sc2) { sc2.value = r.compounding; sc2.dispatchEvent(new Event('change', { bubbles: true })); } }
         if (r.fdNo) { setV('f_fdno', r.fdNo); got.push('FD no. ' + r.fdNo); }
         if (r.nominee) { setV('f_nominee', r.nominee); got.push('nominee ' + r.nominee); }
         if (r.maturityAmount) { setV('f_mamt', r.maturityAmount); got.push('maturity amount ' + C.fmtINR(r.maturityAmount, 0)); }
-        out.innerHTML = got.length ? '✅ Found: ' + esc(got.join(' · ')) + '. <b>Please check the fields before saving.</b>' + (r.holder ? '<br>Holder on receipt: ' + esc(r.holder) : '') :
-          '⚠️ Could not read FD details from this file. The file will still be saved with the FD; fill the fields by hand.';
-        out.innerHTML += '<details class="mt"><summary>Text read from the file</summary><div class="pre small">' + esc(text.slice(0, 3000)) + '</div></details>';
+        // 2.8.1: show which fields were found and mark the empty ones
+        var FL = [['f_bank', 'Bank', r.bank], ['f_p', 'Principal', r.principal], ['f_rate', 'Rate', r.rate], ['f_start', 'Start date', r.startDate], ['f_mdate', 'Maturity date', r.maturityDate], ['f_mamt', 'Maturity amount', r.maturityAmount], ['f_fdno', 'FD no.', r.fdNo]];
+        FL.forEach(function (f) {
+          var e = $('#' + f[0], body); if (!e) return; var fld0 = e.closest('.field') || e;
+          fld0.classList.remove('scan-hit', 'scan-miss'); fld0.classList.add(f[2] ? 'scan-hit' : 'scan-miss');
+          if (!e._scanBound) { e._scanBound = 1; e.addEventListener('input', function () { if (e.value) fld0.classList.remove('scan-miss'); }); }
+        });
+        var nGot = FL.filter(function (f) { return f[2]; }).length;
+        var chips = '<div class="scan-chips">' + FL.map(function (f) { return '<span class="chip ' + (f[2] ? 'ok' : 'miss') + '">' + (f[2] ? '✓ ' : '✗ ') + esc(f[1]) + '</span>'; }).join('') + '</div>';
+        out.innerHTML = (got.length ? '✅ Found ' + nGot + ' of ' + FL.length + ': ' + esc(got.join(' · ')) + '. <b>Please check the fields before saving.</b>' :
+          '⚠️ Could not read FD details from this file. The file will still be saved with the FD; fill the fields by hand.') + chips +
+          (nGot < FL.length ? '<div class="hint warn-t">Fields marked in orange were not found on the receipt: please fill them in.</div>' : '') +
+          (r.holder ? '<div class="hint">Holder on receipt: ' + esc(r.holder) + '</div>' : '') +
+          (r.warnings || []).map(function (w) { return '<div class="hint warn-t">⚠️ ' + esc(w) + '</div>'; }).join('') +
+          (sc.passes > 1 ? '<div class="hint">Read in ' + sc.passes + ' passes (faint or small print).</div>' : (r.fromPdfText ? '<div class="hint">Read from the PDF text (no OCR needed).</div>' : ''));
+        out.innerHTML += '<details class="mt"><summary>Text read from the file</summary><div class="pre small">' + esc(text.slice(0, 6000)) + '</div></details>';
+        st.holder = r.holder || ''; if (st.onScan) st.onScan(r);
         // v2.7.5: name on the receipt vs the folder picked -> warn and offer the right person's folder
-        (function () {
+        if (!st.autoFile) (function () {
           var low = ' ' + String(text).toLowerCase().replace(/[^a-z]+/g, ' ') + ' ', best = null;
           (S.persons || []).forEach(function (pp) {
             var nm = String(pp.name || '').toLowerCase().replace(/[^a-z]+/g, ' ').trim(); if (nm.split(' ').length < 2) return;
@@ -5210,6 +5371,7 @@
 
   // ---------------- Fixed deposits menu (calculator view) ----------------
   var fdShowMatured = false, fdShowClosed = false;
+  var fdTreeShut = (function () { try { return JSON.parse(localStorage.getItem('fp_fdTreeShut') || '{}') || {}; } catch (e) { return {}; } })(); // collapsed tree nodes (2.8.1)
   // 2.8.0: a matured FD is never closed automatically: it stays in net worth (at its maturity value) with a
   // "Matured – not redeemed" badge until the user marks it Redeemed (paid out, stored as fdStatus 'closed' as in 2.7.9) or Renewed.
   function fdMaturityValue(h) { var f = C.fdValue(h); return +h.maturityAmount > 0 ? +h.maturityAmount : Math.round(f.maturity || +h.principal || 0); }
@@ -5262,7 +5424,24 @@
           : (f.matured ? '<div class="row wrap gap mt fd-acts"><span class="small muted grow">Matured on ' + C.fmtDate(f.maturityDate) + ': still counted in net worth at its maturity value (' + C.fmtINR(r.value, 0) + ') until you mark it redeemed or renewed.</span><button type="button" class="btn sm ghost" data-fdact="closed" data-fid="' + esc(r.id) + '">Redeemed (paid out)</button><button type="button" class="btn sm" data-fdact="renewed" data-fid="' + esc(r.id) + '">Renewed</button></div>' : '')) + '</div>';
     }
     var seenFd = {};
-    x += '<div class="fd-grid">' + list.filter(function (r) { if (seenFd[r.id]) return false; seenFd[r.id] = 1; return true; }).map(fdCard).join('') + '</div>';
+    list = list.filter(function (r) { if (seenFd[r.id]) return false; seenFd[r.id] = 1; return true; });
+    // 2.8.1: tree Person > Bank sub-account > FDs, each level with count and totals, tap to expand / collapse.
+    // Grouped by the stored folder's person and the FD's bank (normalised only for display: "UBI" = "Union Bank of India").
+    var tree = FdMatch.buildTree(list.map(function (r) {
+      var mm = member(r.memberId), pp = mm ? person(mm.personId) : null, f = r.m.fd || {}, p0 = +r.h.principal || 0;
+      return { id: r.id, r: r, personId: pp ? pp.id : (mm ? 'm:' + mm.id : ''), personName: pp ? pp.name : (mm ? mm.name : 'Unassigned'), bank: r.h.bank || FdMatch.folderBank(mm), principal: p0, value: r.value, maturity: f.maturity || p0, matured: !!f.matured };
+    }));
+    var tsum = function (g) { return '<span class="fd-tsum"><span>Principal <b>' + C.fmtShort(g.principal) + '</b></span><span>Today <b>' + C.fmtShort(g.value) + '</b></span><span>Maturity <b>' + C.fmtShort(g.maturity) + '</b></span></span>'; };
+    var nMat = function (items) { var n = items.filter(function (it) { return it.matured; }).length; return n ? ' <span class="badge warn">' + n + ' matured</span>' : ''; };
+    x += '<div class="fd-tree">' + tree.map(function (P) {
+      var pk = 'p:' + P.key, pOpen = !fdTreeShut[pk], allItems = [].concat.apply([], P.banks.map(function (b) { return b.items; }));
+      return '<div class="fd-tp' + (pOpen ? ' open' : '') + '"><button type="button" class="fd-tnode lvl1" data-fdt="' + esc(pk) + '"><span class="fd-tcaret">' + (pOpen ? '▾' : '▸') + '</span><span class="fd-tname">👤 ' + esc(P.name) + nMat(allItems) + '<small>' + P.count + ' FD' + (P.count === 1 ? '' : 's') + ' · ' + P.banks.length + ' bank' + (P.banks.length === 1 ? '' : 's') + '</small></span>' + tsum(P) + '</button>' +
+        (pOpen ? '<div class="fd-tkids">' + P.banks.map(function (B) {
+          var bk = 'b:' + P.key + '|' + B.key, bOpen = !fdTreeShut[bk];
+          return '<div class="fd-tb' + (bOpen ? ' open' : '') + '"><button type="button" class="fd-tnode lvl2" data-fdt="' + esc(bk) + '"><span class="fd-tcaret">' + (bOpen ? '▾' : '▸') + '</span><span class="fd-tname">🏦 ' + esc(B.name) + nMat(B.items) + '<small>' + B.count + ' FD' + (B.count === 1 ? '' : 's') + '</small></span>' + tsum(B) + '</button>' +
+            (bOpen ? '<div class="fd-grid">' + B.items.map(function (it) { return fdCard(it.r); }).join('') + '</div>' : '') + '</div>';
+        }).join('') + '</div>' : '') + '</div>';
+    }).join('') + '</div>';
     if (matured.length) x += '<p class="hint mt">' + matured.length + ' matured FD' + (matured.length === 1 ? ' is' : 's are') + ' not redeemed yet and still counted in net worth. Mark each one <b>Redeemed</b> (paid out) or <b>Renewed</b> when the bank pays it.</p>';
     if (closed.length) {
       var cv = closed.reduce(function (sm, r) { return sm + fdMaturityValue(r.h); }, 0);
@@ -5273,7 +5452,7 @@
     if (live.length) {
       var byY = {}; live.forEach(function (r) { if (r.m.fd && r.m.fd.maturityDate) { var y = r.m.fd.maturityDate.getFullYear(); byY[y] = (byY[y] || 0) + r.m.fd.maturity; } });
       x += '<div class="card"><h3>Maturity ladder <span class="muted small">maturity value by year</span></h3>' + barsHtml(Object.keys(byY).sort().map(function (y) { return { label: y, value: byY[y], color: 'var(--accent)' }; })) + '</div>';
-      var bank = {}; live.forEach(function (r) { var k = r.h.bank || 'Unknown'; bank[k] = (bank[k] || 0) + r.value; });
+      var bank = {}; live.forEach(function (r) { var k = FdMatch.bankName(r.h.bank) || 'Unknown'; bank[k] = (bank[k] || 0) + r.value; });
       var bi = Object.keys(bank).map(function (k, i) { return { label: k, value: bank[k], color: Charts.PALETTE[i % Charts.PALETTE.length] }; }).sort(function (a, b) { return b.value - a.value; });
       x += '<div class="card"><h3>By bank</h3><div class="donut-wrap"><canvas id="fdBank"></canvas>' + legend(bi) + '</div></div>';
     }
@@ -5284,6 +5463,7 @@
     $$('[data-act="addfd"]', el).forEach(function (n) { n.onclick = function () { openForm('fd'); }; });
     $$('[data-act="fdmat"]', el).forEach(function (n) { n.onclick = function () { fdShowMatured = !fdShowMatured; render(true); }; });
     $$('[data-act="fdclosed"]', el).forEach(function (n) { n.onclick = function () { fdShowClosed = !fdShowClosed; render(true); }; });
+    $$('[data-fdt]', el).forEach(function (n) { n.onclick = function (e) { e.stopPropagation(); var k = n.getAttribute('data-fdt'); if (fdTreeShut[k]) delete fdTreeShut[k]; else fdTreeShut[k] = 1; try { localStorage.setItem('fp_fdTreeShut', JSON.stringify(fdTreeShut)); } catch (er) { } render(true); }; });
     $$('[data-fdact]', el).forEach(function (b) {
       b.onclick = function (e) {
         e.stopPropagation();
