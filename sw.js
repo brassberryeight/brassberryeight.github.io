@@ -44,8 +44,9 @@
  * 2.20.0: Signals page; js/barstore.js (daily candles in IndexedDB), js/mfrating.js + data/mf-cats.json (MF star rating).
  * 3.01 (brassberryeight.github.io): candlestick patterns + weekly bearish screener in Signals; also clears this site's old app cache fp-web-v2.8.2.
  * 3.02: refreshes this site's shell after removing the stale Downloads badge and clarifying update notes.
+ * 3.03: optional selected-person portfolio value and day change in the market cube.
  * Bump VERSION whenever any shell file changes so clients pick up the new build. */
-var VERSION = 'b2-web-v3.02';
+var VERSION = 'b2-web-v3.03';
 var SHELL = [
   './', 'index.html', 'manifest.webmanifest',
   'css/app.css', 'css/themes2.css', 'css/kits-2-18.css', 'js/market.js', 'js/commodities.js', 'js/mflist.js', 'data/mf-schemes.json', 'data/mf-cats.json', 'js/barstore.js', 'js/mfrating.js',

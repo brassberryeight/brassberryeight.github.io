@@ -1,10 +1,15 @@
 {
-  "version": "3.02",
+  "version": "3.03",
   "notes": [
-    "Downloads no longer carries a permanent NEW badge.",
-    "The update screen labels changes since the installed version and lists only releases newer than that version."
+    "Optional market cube portfolio face: when a person is selected, shows their combined account value and today's (or last session's) gain in rupees and percent. It is off by default and respects Hide amounts."
   ],
   "history": [
+    {
+      "version": "3.03",
+      "notes": [
+        "Optional market cube portfolio face: when a person is selected, shows their combined account value and today's (or last session's) gain in rupees and percent. It is off by default and respects Hide amounts."
+      ]
+    },
     {
       "version": "3.02",
       "notes": [

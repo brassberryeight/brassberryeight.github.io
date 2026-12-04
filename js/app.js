@@ -6,7 +6,7 @@
   var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
   var UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
   var STATE_KEY = 'fp_state_v1', CACHE_KEY = 'fp_cache_v1';
-  var APP_VERSION = '3.02';
+  var APP_VERSION = '3.03';
   var APP_NAME = 'Dugar MarketView', APP_FAMILY = 'Dugar Family';
   var Bridge = window.AndroidBridge || null;
   // Web build: no native bridge, so HTTP goes through js/net.js (CORS relays, queue, cache)
@@ -4405,6 +4405,7 @@
       x += '<div class="field"><label>Back button</label><div class="card soft yn-note">🚪 Back closes popups and returns to the previous screen. On the Home dashboard or through <b>Menu › Exit app</b>, the app closes directly with no confirmation.</div></div>';
       x += '<div class="row between toggle-row"><div><b>Show side panel</b><div class="hint">5 shortcuts on the right edge (Menu › Side panel to fill the slots)</div></div><label class="switch"><input type="checkbox" id="spOn2"' + (S.settings.sidePanel ? ' checked' : '') + '><span></span></label></div>';
       x += '<div class="row between toggle-row"><div><b>Auto-refresh prices</b><div class="hint">' + (WEB ? 'Every 5 min' : 'Every 60 s') + ' during NSE hours (9:15–15:30 IST, Mon–Fri, not on exchange holidays)</div></div><label class="switch"><input type="checkbox" id="autoRf"' + (S.settings.autoRefresh ? ' checked' : '') + '><span></span></label></div>';
+      x += '<div class="row between toggle-row"><div><b>Show selected portfolio in market cube</b><div class="hint">When a person is selected, combines all their accounts; a selected folder shows that account. Hidden for Whole family. Respects Hide amounts.</div></div><label class="switch"><input type="checkbox" id="heroPortfolioOn"' + (S.settings.heroPortfolio ? ' checked' : '') + '><span></span></label></div>';
       x += '<div class="row between toggle-row"><div><b>Hide amounts (privacy)</b><div class="hint">Blurs every ₹ amount; the 👁 button in the top bar does the same. Press and hold an amount to peek.</div></div><label class="switch"><input type="checkbox" id="hideAmt"' + (S.settings.hideAmt ? ' checked' : '') + '><span></span></label></div>';
       x += '<div class="row between toggle-row"><div><b>Start with amounts hidden</b><div class="hint">Every time the app opens (good when others can see your screen)</div></div><label class="switch"><input type="checkbox" id="hideAmtOpen"' + (S.settings.hideAmtOpen ? ' checked' : '') + '><span></span></label></div>';
       // 2.18.0: exchange holidays (built-in 2026 list + your own dates)
@@ -4414,6 +4415,7 @@
       body.innerHTML = x;
       $('#hideAmt', body).onchange = function () { S.settings.hideAmt = this.checked; save(); applyPrivacy(); };
       $('#hideAmtOpen', body).onchange = function () { S.settings.hideAmtOpen = this.checked; save(); };
+      $('#heroPortfolioOn', body).onchange = function () { S.settings.heroPortfolio = this.checked; save(); render(true); };
       $('#hdSave', body).onclick = function () {
         var raw = $('#hdExtra', body).value.split(/[\s,;]+/).filter(Boolean), ok = C.setExtraHolidays(raw);
         S.settings.extraHolidays = ok; save(); render(true);
@@ -7898,22 +7900,38 @@
     }
     return null;
   }
-  // 2.19.5: the gold ticker strip is gone; its four quotes now sit on a gold 3D cube (one face each) on the right
+  // 2.19.5: the gold ticker strip is gone; its quotes now sit on a gold rotating cube on the right
   function heroFaceInner(t) {
     var it = HeroChart.tickerItem(t[1], heroTickQuote(t[0]), { rupee: !!t[2], dp: t[2] ? 0 : 2 });
     var arrow = it.dir > 0 ? '▲ ' : it.dir < 0 ? '▼ ' : '';
     return { cls: it.dir > 0 ? 'up' : it.dir < 0 ? 'dn' : '', price: it.price, chg: it.chg ? arrow + it.chg.replace(/^[+−]/, '') + (it.pct ? ' (' + it.pct + ')' : '') : '', short: it.pct ? arrow + it.pct : (it.chg ? arrow + it.chg : '') };
   }
+  function heroPortfolioData() {
+    if (!S.settings.heroPortfolio || !isScoped()) return null;
+    var t = memberFilter ? C.summarize(S, ctx(), { memberId: memberFilter }) : personTotals(personFilter);
+    return { name: scopeName(), accounts: memberFilter ? 1 : personFolders(personFilter).length, value: t.value, day: t.dayChange, dayPct: t.dayChangePct };
+  }
+  function heroPortfolioFaceHtml(p) {
+    if (!p) return '';
+    var change = sgn(p.day, C.fmtShort), pct = C.fmtPct(p.dayPct), full = change + ' · ' + pct;
+    return '<button type="button" class="mc-face mc-f4" data-portfolio-face data-ci="4" aria-label="' + esc(p.name) + ' portfolio summary" title="Open family portfolio">' +
+      '<small class="mq-n">' + esc(p.name) + ' · PORTFOLIO</small><b class="mq-p" data-amt>' + esc(C.fmtShort(p.value)) + '</b>' +
+      '<span class="mq-c ' + cls(p.day) + '"><span class="mq-full" data-amt>' + esc(full) + '</span><span class="mq-short" data-amt>' + esc(full) + '</span></span>' +
+      '<small class="mq-t">' + p.accounts + ' account' + (p.accounts === 1 ? '' : 's') + ' · ' + esc(dayWord()) + '</small></button>';
+  }
   function heroCubeHtml() {
     var s = heroData()['^NSEI'], open = C.isMarketOpen();
     var sess = s ? HeroChart.sessionLabel(s, open && s.day === HeroChart.istKey(Date.now())) : (HERO.fails ? 'Chart unavailable' : 'Loading…');
+    var portfolio = heroPortfolioData();
     var faces = HERO_TICK.map(function (t, i) {
       var f = heroFaceInner(t);
       return '<button type="button" class="mc-face mc-f' + i + (i === 0 ? ' on' : '') + '" data-cf="' + esc(t[0]) + '" data-ci="' + i + '" aria-label="Open ' + esc(t[1]) + ' quote"' + (i ? ' tabindex="-1" aria-hidden="true"' : '') + '>' +
         '<small class="mq-n">' + esc(t[1]) + '</small><b class="mq-p">' + esc(f.price) + '</b><span class="mq-c ' + f.cls + '"><span class="mq-full">' + esc(f.chg) + '</span><span class="mq-short">' + esc(f.short) + '</span></span>' + (i === 0 ? '<small class="mq-t">' + esc(sess) + '</small>' : '') + '</button>';
     }).join('');
-    return '<div class="mh-cubebox" role="group" aria-label="Nifty 50, Sensex, gold and silver"><div class="mh-cube" style="--n:0">' + faces + '</div><div class="mc-dots" aria-hidden="true">' + HERO_TICK.map(function (t, i) { return '<i class="' + (i === 0 ? 'on' : '') + '"></i>'; }).join('') + '</div></div>';
+    if (portfolio) faces += heroPortfolioFaceHtml(portfolio);
+    return '<div class="mh-cubebox" role="group" aria-label="Market quotes' + (portfolio ? ' and selected portfolio' : '') + '"><div class="mh-cube" style="--n:0">' + faces + '</div><div class="mc-dots" aria-hidden="true">' + facesDotsHtml(portfolio) + '</div></div>';
   }
+  function facesDotsHtml(portfolio) { return HERO_TICK.concat(portfolio ? [null] : []).map(function (_, i) { return '<i class="' + (i === 0 ? 'on' : '') + '"></i>'; }).join(''); }
   function heroChartSvg() {
     var s = heroData()['^NSEI'], p = s && s.points ? HeroChart.chartPaths(s, 1000, 300, 26, 34) : null;
     if (!p) return '';
@@ -7950,6 +7968,15 @@
         if (c) { c.classList.toggle('up', f.cls === 'up'); c.classList.toggle('dn', f.cls === 'dn'); }
       });
     });
+    var portfolio = heroPortfolioData(), pf = $('[data-portfolio-face]', el);
+    if (pf && portfolio) {
+      var pp = $('.mq-p', pf), pc = $('.mq-c', pf), pfull = $('.mq-full', pf), pshort = $('.mq-short', pf);
+      var change = sgn(portfolio.day, C.fmtShort), pct = C.fmtPct(portfolio.dayPct), full = change + ' · ' + pct;
+      if (pp) pp.textContent = C.fmtShort(portfolio.value);
+      if (pfull) pfull.textContent = full;
+      if (pshort) pshort.textContent = full;
+      if (pc) { pc.classList.toggle('up', portfolio.day > 0); pc.classList.toggle('dn', portfolio.day < 0); }
+    }
     var st = $('.mc-f0 .mq-t', el), s0 = heroData()['^NSEI'];
     if (st) st.textContent = s0 ? HeroChart.sessionLabel(s0, C.isMarketOpen() && s0.day === HeroChart.istKey(Date.now())) : (HERO.fails ? 'Chart unavailable' : 'Loading…');
   }
@@ -7965,12 +7992,13 @@
     box.addEventListener('click', function (e) {
       var f = e.target && e.target.closest ? e.target.closest('.mc-face') : null;
       if (!f || (!box.classList.contains('static') && !f.classList.contains('on'))) f = box.classList.contains('static') ? null : $('.mc-face.on', cube);
+      if (f && f.hasAttribute('data-portfolio-face')) { setTab('family'); return; }
       var t = f ? HERO_TICK[+f.getAttribute('data-ci')] : null;
       if (t && window.Market) window.Market.openQuote(t[0], t[1].replace(/ ₹.*$/, ''));
     });
     var still = function () { return heroReduced(); };
     var show = function () {
-      var i = ((n % 4) + 4) % 4, st = still();
+      var i = ((n % faces.length) + faces.length) % faces.length, st = still();
       box.classList.toggle('static', st);
       cube.style.setProperty('--n', st ? 0 : n);
       faces.forEach(function (f, k) {
@@ -7990,7 +8018,17 @@
     box.addEventListener('touchstart', on, { passive: true });
     box.addEventListener('touchend', function () { off(2500); }); box.addEventListener('touchcancel', function () { off(2500); });
     box.addEventListener('focusin', on); box.addEventListener('focusout', function () { off(0); });
-    show(); tm = setInterval(tick, HERO_CUBE_MS);
+    function layoutFaces() {
+      var ch = parseFloat(getComputedStyle(box).getPropertyValue('--ch')) || 84;
+      var step = 360 / faces.length, depth = ch / (2 * Math.tan(Math.PI / faces.length));
+      cube.style.setProperty('--step', step + 'deg');
+      faces.forEach(function (f, i) { f.style.transform = 'rotateX(' + (-step * i) + 'deg) translateZ(' + depth.toFixed(2) + 'px)'; });
+    }
+    var resize = function () { layoutFaces(); };
+    window.addEventListener('resize', resize, { passive: true });
+    var oldTick = tick;
+    tick = function () { if (!box.isConnected) { clearInterval(tm); window.removeEventListener('resize', resize); return; } oldTick(); };
+    layoutFaces(); show(); tm = setInterval(tick, HERO_CUBE_MS);
   }
   function heroSchedule(ms) { clearTimeout(HERO.timer); HERO.timer = setTimeout(heroKick, Math.max(1000, ms)); }
   function heroKick() {
@@ -8545,11 +8583,11 @@
   // 2.19.3: spring close (3D swing out) before the rail is hidden; instant when motion is reduced or on the desktop rail
   function spClose() {
     if (!document.body.classList.contains('sp-open')) return;
-    var still = heroReduced() || window.matchMedia('(min-width: 1000px)').matches;
+    var still = heroReduced();
     if (still) { document.body.classList.remove('sp-open'); renderSidePanel(); return; }
     document.body.classList.add('sp-closing');
     clearTimeout(spCloseT);
-    spCloseT = setTimeout(function () { document.body.classList.remove('sp-open', 'sp-closing'); renderSidePanel(); }, 230);
+    spCloseT = setTimeout(function () { document.body.classList.remove('sp-open', 'sp-closing'); renderSidePanel(); }, 320);
   }
   function renderSidePanel() {
     var on = !!S.settings.sidePanel;
@@ -8720,7 +8758,7 @@
       var u = Account.normUserId($('#alUser', bg).value), p = $('#alPass', bg).value;
       if (!u || !p) { err.textContent = 'Enter your User ID and password'; return; }
       $('#alGo', bg).disabled = true; err.textContent = '…';
-      (u === ACC.userId ? Account.unwrapWithPassword(ACC.keyring, p) : Promise.reject(new Error('x'))).then(done, function () { $('#alGo', bg).disabled = false; err.textContent = 'Wrong User ID or password'; $('#alPass', bg).select(); });
+      (u === ACC.userId ? Account.unwrapWithPassword(ACC.keyring, p) : Promise.reject(new Error('x'))).then(done, function () { $('#alGo', bg).disabled = false; err.textContent = 'Wrong User ID or password. Please try again.'; $('#alPass', bg).select(); });
     };
     if (bio) {
       var runBio = function () { err.textContent = ''; Account.bioUnwrap(ACC.bio).then(done, function (e) { if ($('#acctLogin')) err.textContent = e.message; }); };
@@ -8868,7 +8906,7 @@
               busy(b, false, 'Open my portfolio');
               confirmBox('Replace this device’s data (' + S.holdings.length + ' holdings) with the Drive copy (' + ((obj.state && obj.state.holdings) || []).length + ' holdings)? A safety copy of this device’s data is kept.', go);
             });
-          }).catch(function (e) { busy(b, false, 'Open my portfolio'); $('#rs_err', body).textContent = e.message; });
+          }).catch(function (e) { busy(b, false, 'Open my portfolio'); $('#rs_err', body).textContent = e.message === 'Wrong password' ? 'Wrong password. Please try again, or use Forgot password? if needed.' : e.message; });
         };
       }
       step1();
