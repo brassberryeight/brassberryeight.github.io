@@ -8,7 +8,7 @@
  *   - /proxy?url=   allow-listed hosts only (Yahoo, NSE, BSE and, since 2.16.0, NCDEX + IBJA commodity pages)
  *
  * Locked down two ways:
- *   1. Browser origin must be in ALLOWED_ORIGINS (default https://brassberrynine.github.io and https://brassberrythree-cpu.github.io)
+ *   1. Browser origin must be in ALLOWED_ORIGINS (default https://brassberrynine.github.io, https://brassberrythree-cpu.github.io and https://brassberryeight.github.io)
  *   2. Every request must carry the shared secret in the X-Relay-Token header (env RELAY_TOKEN)
  *
  * Breeze signing (per the Breeze API spec):
@@ -24,7 +24,7 @@
  *
  * Environment (Settings > Variables and Secrets):
  *   RELAY_TOKEN      (secret, required)  long random string; paste the same value into the app's key form
- *   ALLOWED_ORIGINS  (optional)          comma list, default "https://brassberrynine.github.io,https://brassberrythree-cpu.github.io" (add the origin of any other site that runs the app)
+ *   ALLOWED_ORIGINS  (optional)          comma list, default "https://brassberrynine.github.io,https://brassberrythree-cpu.github.io,https://brassberryeight.github.io" (add the origin of any other site that runs the app)
  *   BREEZE_SECRET    (secret, optional)  only if the relay should sign Breeze requests
  *   BREEZE_APP_KEY   (optional)          if set, only this Breeze app key may use the relay
  *
@@ -45,7 +45,7 @@ const td = new TextDecoder();
 export default {
   async fetch(request, env) {
     const origin = request.headers.get('Origin') || '';
-    const allowed = String(env.ALLOWED_ORIGINS || 'https://brassberrynine.github.io,https://brassberrythree-cpu.github.io').split(',').map((s) => s.trim().replace(/\/+$/, '')).filter(Boolean);
+    const allowed = String(env.ALLOWED_ORIGINS || 'https://brassberrynine.github.io,https://brassberrythree-cpu.github.io,https://brassberryeight.github.io').split(',').map((s) => s.trim().replace(/\/+$/, '')).filter(Boolean);
     const originOk = !origin || allowed.includes(origin);
     const cors = originOk && origin ? {
       'Access-Control-Allow-Origin': origin,

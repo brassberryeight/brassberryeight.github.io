@@ -6,7 +6,7 @@
   var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
   var UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
   var STATE_KEY = 'fp_state_v1', CACHE_KEY = 'fp_cache_v1';
-  var APP_VERSION = '2.21.0';
+  var APP_VERSION = '3.01';
   var APP_NAME = 'Dugar MarketView', APP_FAMILY = 'Dugar Family';
   var Bridge = window.AndroidBridge || null;
   // Web build: no native bridge, so HTTP goes through js/net.js (CORS relays, queue, cache)
@@ -1996,7 +1996,7 @@
     var days = any.map(function (e) { return e.day || (e.at ? istDayKey(e.at) : ''); }).filter(Boolean).sort(), cs = candleState(days[days.length - 1]);
     var realN = any.filter(function (e) { return e.real; }).length;
     x += '<p class="cndl ' + cs.kind + '">' + esc(cs.text) + (any.length ? ' <small>' + realN + ' of ' + any.length + ' with a true open-high-low candle; the rest close-only.</small>' : '') + '</p>';
-    x += '<p class="hint" style="margin:6px 0 0">' + (kind === 'strategy' ? 'Setups for the next trading session.' : 'Patterns from swing highs / lows over the last ~6 months.') + ' Rule-based screens on Yahoo daily data, not investment advice.</p></div>';
+    x += '<p class="hint" style="margin:6px 0 0">' + (kind === 'strategy' ? 'Setups for the next trading session.' : 'Patterns from swing highs / lows over the last ~6 months; candlestick patterns on the latest true candle.') + ' Rule-based screens on Yahoo daily data, not investment advice.</p></div>';
     return x;
   }
   var sigBias = 'bull', patOpen = {};
@@ -2017,19 +2017,39 @@
     });
     return x;
   }
+  // 3.01: status text for chart patterns, candlestick patterns and the weekly screener
+  var SIG_STAGE = { breakout: '⬆ Breakout', breakdown: '⬇ Breakdown', forming: '… Forming', confluence: '⭐ Confluence', atlevel: '📍 At a key level', nolevel: '· Not at a key level', weekclosed: '✓ Week closed', weekopen: '… Week in progress', rsid: '📅 Daily RSI', rsiw: '🗓️ Weekly RSI', rsiwopen: '🗓️ Weekly RSI · week in progress', warning: '⚠ Warning: not a buy' };
+  function rsiHelp(bias) {
+    var list = Signals.RSIS.filter(function (c) { return c.bias === bias; });
+    return '<details class="cdl-help"><summary>📘 ' + (bias === 'bull' ? 'Bullish' : 'Bearish') + ' RSI signals: the exact rules</summary><ul class="cdl-list">' +
+      list.map(function (c) { return '<li><b>' + esc(c.name) + '</b> <span class="muted small">(' + (c.tf === 'D' ? 'daily' : 'weekly') + ')</span><br><span class="small">' + esc(c.rule) + '</span></li>'; }).join('') + '</ul>' +
+      '<p class="hint">RSI(14) uses Wilder smoothing: average gain = (previous average × 13 + today\'s gain) ÷ 14. Weekly regime: bull when weekly RSI held 40–80 over the last 20 weeks, bear when it held 20–60.' + (bias === 'bear' ? ' The oversold-trap row is a warning against buying, not a sell signal.' : '') + ' Not investment advice.</p></details>';
+  }
+  // 3.01: help card for the candlestick group (Candlestick, RSI & VWAP playbook): the pattern rules for the open tab + how to read them
+  function candleHelp(bias) {
+    var list = Signals.CANDLES.filter(function (c) { return c.bias === bias; });
+    return '<details class="cdl-help"><summary>📘 ' + (bias === 'bull' ? 'Bullish' : 'Bearish') + ' candles: what each one means &amp; the exact rule</summary><ul class="cdl-list">' +
+      list.map(function (c) { return '<li><b>' + esc(c.name) + '</b> <span class="muted small">(' + c.n + '-candle)</span><br><span class="small">' + esc(c.what) + '</span><br><code class="small">' + esc(c.rule) + '</code></li>'; }).join('') + '</ul>' +
+      '<p class="hint"><b>Location first:</b> a candle counts only when it closes at a major support / resistance, a moving average (20 / 50 EMA) or VWAP. Rows show 📍 when the candle touched the 20 or 50-day EMA, the anchored VWAP (from the 52-week ' + (bias === 'bull' ? 'low' : 'high') + ') or the 20-day ' + (bias === 'bull' ? 'support' : 'resistance') + '.</p>' +
+      '<p class="hint"><b>Confluence (⭐):</b> VWAP location + RSI divergence + the candle trigger together. ' + (bias === 'bull' ? 'Bullish: price makes a lower low while RSI makes a higher low, and the candle closes above VWAP. Stop-loss below the pattern\'s lower wick.' : 'Bearish: price makes a higher high while RSI makes a lower high, and the candle closes below VWAP. Stop-loss above the pattern\'s upper wick.') + '</p>' +
+      '<p class="hint"><b>Weekly RSI regime:</b> in a bull market weekly RSI stays in 40–80 (40–45 is the buy zone, 55–62 healthy continuation); in a bear market it stays in 20–60 (53–62 is the selling ceiling, single hammers at 20–35 are traps). Each row shows the weekly RSI.</p>' +
+      '<p class="hint">Rules: Wilder RSI(14), EMA with k = 2 ÷ (N + 1). Only true daily candles (open / high / low known) are checked. Not investment advice.</p></details>';
+  }
   function patternSection(t) {
     var rows = sigRows(t, function (e) { return e.p; });
     var x = sigHead('patterns');
-    var stageCol = { k: 'st', label: 'Status', v: function (r) { return r.hit.stage; }, td: function (r) { var b = r.hit.bias, st = r.hit.stage; return '<td><span class="badge ' + (b === 'bull' ? 'pos' : b === 'bear' ? 'neg' : '') + '">' + esc(r.hit.name) + '</span><small>' + (st === 'breakout' ? '⬆ Breakout' : st === 'breakdown' ? '⬇ Breakdown' : '… Forming') + '</small></td>'; } };
+    var stageCol = { k: 'st', label: 'Status', v: function (r) { return r.hit.stage; }, td: function (r) { var b = r.hit.bias, st = r.hit.stage; return '<td><span class="badge ' + (b === 'bull' ? 'pos' : b === 'bear' ? 'neg' : '') + '">' + esc(r.hit.name) + '</span><small>' + (SIG_STAGE[st] || '… Forming') + '</small></td>'; } };
     // 2.21.0: patterns split Bullish / Bearish (and Neutral when a symmetrical triangle or flat channel has not broken yet)
     var nNeu = rows.filter(function (r) { return r.hit.bias !== 'bull' && r.hit.bias !== 'bear'; }).length;
     var pb = sigBias === 'neutral' && !nNeu ? 'bull' : sigBias;
     x += '<div class="chips sig-bias">' + [['bull', '🟢 Bullish'], ['bear', '🔴 Bearish']].concat(nNeu ? [['neutral', '⚪ Neutral']] : []).map(function (b) { var n = rows.filter(function (r) { return b[0] === 'neutral' ? (r.hit.bias !== 'bull' && r.hit.bias !== 'bear') : r.hit.bias === b[0]; }).length; return '<button type="button" class="chip' + (pb === b[0] ? ' on' : '') + '" data-sigbias="' + b[0] + '">' + b[1] + ' · ' + n + '</button>'; }).join('') + '</div>';
     rows = rows.filter(function (r) { return pb === 'neutral' ? (r.hit.bias !== 'bull' && r.hit.bias !== 'bear') : r.hit.bias === pb; });
     Signals.PATTERNS.forEach(function (P) {
+      if (P.only && P.only !== pb) return; // 3.01: the weekly bearish screener shows on the Bearish tab only
+      if ((P.candles || P.rsi) && pb === 'neutral') return; // candles and RSI signals are strictly Bullish or Bearish
       var rs = rows.filter(function (r) { return r.hit.k === P.k; }), open = !!patOpen[P.k];
       x += '<div class="card wide pat-card' + (open ? ' open' : '') + '"><button type="button" class="pat-head" data-patk="' + P.k + '"><span class="pat-ic">' + P.icon + '</span><span class="pat-t"><b>' + esc(P.label) + '</b><small>' + esc(P.what) + '</small></span><span class="pat-n">' + rs.length + ' stock' + (rs.length === 1 ? '' : 's') + ' ' + (open ? '▴' : '▾') + '</span></button>' +
-        (open ? sigTable('pt_' + P.k, rs, stageCol) : '') + '</div>';
+        (open ? (P.candles ? candleHelp(pb) : P.rsi ? rsiHelp(pb) : '') + sigTable('pt_' + P.k, rs, stageCol) : '') + '</div>';
     });
     return x;
   }
@@ -4790,7 +4810,7 @@
       '<p><b>ICICI Breeze</b>: create an app at api.icicidirect.com (app key + secret). Each trading day open the Breeze login link, copy the <i>API session</i> value from the address you land on and paste it in the key\'s “Session token”: it is valid for that day only. The checksum is computed on this phone, so the secret is never sent. Breeze uses ICICI\'s own stock codes (e.g. RELIANCE = RELIND): add pairs in “Symbol map” when a stock does not price.</p>' +
       '<p><b>NSE</b>: NSE has no public API keys and blocks browsers from other sites, so quotes go through your own relay (free Cloudflare Worker, script and steps in relay/README.md). NSE sometimes blocks cloud servers too; BSE / Yahoo then take over automatically.</p>' +
       '<p><b>BSE</b>: tried directly from the browser first; bseindia.com normally refuses other sites (CORS), so add the relay URL to the key for reliable BSE prices.</p>' +
-      '<p><b>Relay security</b>: the relay accepts requests only from the sites in its <code>ALLOWED_ORIGINS</code> setting and only with your relay token. The current relay/worker.js allows <b>brassberrynine.github.io</b> and <b>brassberrythree-cpu.github.io</b> by default. This app is running on <b>' + esc(location.origin) + '</b>: if your relay answers “origin not allowed”, add exactly that origin (no path) to <code>ALLOWED_ORIGINS</code> in Cloudflare (comma-separated) and press Deploy, or redeploy the new worker.js. Order: your keys first (in list order), then the public NSE / BSE / Yahoo routes as before.</p></div></details>';
+      '<p><b>Relay security</b>: the relay accepts requests only from the sites in its <code>ALLOWED_ORIGINS</code> setting and only with your relay token. The current relay/worker.js allows <b>brassberrynine.github.io</b>, <b>brassberrythree-cpu.github.io</b> and <b>brassberryeight.github.io</b> by default. This app is running on <b>' + esc(location.origin) + '</b>: if your relay answers “origin not allowed”, add exactly that origin (no path) to <code>ALLOWED_ORIGINS</code> in Cloudflare (comma-separated) and press Deploy, or redeploy the new worker.js. Order: your keys first (in list order), then the public NSE / BSE / Yahoo routes as before.</p></div></details>';
   }
   function saveKey(id, patch, quiet) {
     var d = Secure.vault.get(), k = d.keys.filter(function (x) { return x.id === id; })[0];

@@ -1,8 +1,16 @@
-# Dugar MarketView (web app) v2.19.18
+# Dugar MarketView (web app) v3.01
 
 **Dugar MarketView** · Dugar Family
 
 Family portfolio tracker (stocks, MFs, FDs, PPF/EPF/NPS…). Static PWA: all data stays in the browser on the device; optional account (2.9.0) keeps an encrypted copy in the user's own Google Drive (no server).
+
+## New in 3.01
+- Signals › Chart patterns: 🕯️ Candlestick Patterns group (separate Bullish / Bearish tabs) with the playbook PDF rules: Hammer, Dragonfly doji, Bullish engulfing, Piercing line, Morning star, Three white soldiers; Shooting star, Gravestone doji, Bearish engulfing, Dark cloud cover, Evening star, Three black crows (`Signals.candleTest`, `Signals.CANDLES`).
+- Context per candle: 20 / 50 EMA touch, anchored VWAP from the 52-week low / high, 20-day support / resistance, daily RSI zone, RSI divergence, weekly RSI; ⭐ confluence; help card with the weekly RSI regime (bull 40–80 / bear 20–60).
+- 📶 RSI Signals group (Bullish / Bearish only, `Signals.rsiSignals`, `Signals.RSIS`): daily bullish / bearish RSI divergence; weekly 40–45 bull buy zone, ceiling break above 60, healthy 55–62 rising; weekly 53–62 bear ceiling turning down, breakdown below 38, oversold-trap warning (20–35 in a bear regime). Regime = last 20 weekly RSI values held ≥ 38 (bull) or ≤ 65 (bear).
+- 🗓️ Weekly Bearish Screener (Bearish tab): weekly close < 50W EMA, weekly RSI 53–62, weekly high ≥ 0.99 × 20W or 50W EMA, + weekly bearish engulfing / shooting star / dark cloud cover. Weekly bars built from the 1-year daily data, so the 50-week EMA is seeded from the first 50 weeks.
+- Candle hits are `soft`: they do not change the Suggestions verdict.
+- Published at https://brassberryeight.github.io/ (relay default ALLOWED_ORIGINS now includes it).
 
 ## New in 2.21.0
 - Chart patterns split Bullish / Bearish / Neutral tabs (shared with one-day strategies).

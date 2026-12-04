@@ -4,7 +4,7 @@ Browsers cannot call ICICI Breeze, NSE or (usually) BSE directly from another we
 GET-with-body requests, NSE needs cookies from its own site, and both refuse cross-site (CORS) requests.
 This small Worker forwards **only** those quote calls for **your** app. It stores nothing and logs nothing.
 
-* Accepts browser requests only from the app's own sites: `https://brassberrynine.github.io` and
+* Accepts browser requests only from the app's own sites: `https://brassberrynine.github.io`, `https://brassberryeight.github.io` and
   `https://brassberrythree-cpu.github.io` (default). If you open the app from any other address, add that site's
   **origin** (scheme + host only, no path: e.g. `https://brassberrythree-cpu.github.io`, not `…/brassberry2/`) to `ALLOWED_ORIGINS`.
 * Every request must carry your shared secret in the `X-Relay-Token` header (`RELAY_TOKEN`).
@@ -21,9 +21,9 @@ Routes: `GET /health`, `POST /breeze/session`, `POST /breeze/quotes`, `GET /nse/
 3. Press **Edit code**, delete the sample, paste the whole of `worker.js` from this folder, press **Deploy**.
 4. **Settings › Variables and Secrets › Add**:
    * `RELAY_TOKEN` — type **Secret** — a long random value (e.g. 32+ characters from a password manager).
-   * optional `ALLOWED_ORIGINS` — text — default `https://brassberrynine.github.io,https://brassberrythree-cpu.github.io`.
+   * optional `ALLOWED_ORIGINS` — text — default `https://brassberrynine.github.io,https://brassberrythree-cpu.github.io,https://brassberryeight.github.io`.
      If you set it yourself, include **every** site you open the app from, comma-separated, origin only (no path),
-     e.g. `https://brassberrynine.github.io,https://brassberrythree-cpu.github.io`. A relay that answers
+     e.g. `https://brassberrynine.github.io,https://brassberrythree-cpu.github.io,https://brassberryeight.github.io`. A relay that answers
      `origin not allowed` means this site's origin is missing here.
    * optional `BREEZE_SECRET` — Secret — only if you want the relay (not the phone) to sign Breeze requests;
      then leave “Secret key” empty in the app.

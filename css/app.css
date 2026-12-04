@@ -2837,3 +2837,10 @@ html.dark .mf-stars .st.h { background: linear-gradient(90deg, #f2a900 50%, rgba
 .sig-top .row.gap .btn { white-space: nowrap; }
 .li-stars { white-space: nowrap; overflow: visible; }
 .li-stars .mf-stars.sm { margin-left: 0; }
+
+/* 3.01: candlestick pattern help card (Signals › Chart patterns › Candlestick Patterns) */
+.cdl-help { margin: 4px 0 10px; border: 1px solid var(--line, rgba(127,127,127,.25)); border-radius: 12px; padding: 8px 12px; }
+.cdl-help summary { cursor: pointer; font-weight: 600; }
+.cdl-list { margin: 8px 0; padding-left: 18px; }
+.cdl-list li { margin: 0 0 8px; line-height: 1.4; }
+.cdl-list code { white-space: normal; word-break: break-word; }
