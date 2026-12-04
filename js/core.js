@@ -1537,7 +1537,13 @@
   function validateBackup(obj) {
     if (!obj || typeof obj !== 'object') return 'Not a JSON object';
     var s = obj.state || obj;
-    if (!Array.isArray(s.members) || !Array.isArray(s.holdings)) return 'Missing members/holdings';
+    if (Array.isArray(obj.sections)) {
+      var known = ['portfolio', 'settings'];
+      if (obj.sections.some(function (x) { return known.indexOf(x) < 0; })) return 'Unknown backup section';
+      if (obj.sections.indexOf('portfolio') >= 0 && (!Array.isArray(s.members) || !Array.isArray(s.holdings))) return 'Missing members/holdings';
+      if (obj.sections.indexOf('settings') >= 0 && (!s.settings || typeof s.settings !== 'object' || Array.isArray(s.settings))) return 'Missing settings';
+      if (!obj.sections.length && !Array.isArray(obj.docs) && !obj.secure) return 'Backup has no data';
+    } else if (!Array.isArray(s.members) || !Array.isArray(s.holdings)) return 'Missing members/holdings';
     return null;
   }
 

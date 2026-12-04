@@ -1,9 +1,17 @@
 {
-  "version": "3.04",
+  "version": "3.05",
   "notes": [
-    "Downloads now includes advanced options for selecting documents, choosing a custom export name and setting a version label. The selected version is shown in PDF footers and is remembered for the next export."
+    "Backup and restore now support selecting portfolio data, settings, documents and the API-key vault; restores can keep unchecked sections unchanged and offer an encrypted safety copy first.",
+    "Optional daily or weekly local snapshots can be restored in the app. Delete all data now requires two confirmations."
   ],
   "history": [
+    {
+      "version": "3.05",
+      "notes": [
+        "Backup and restore now support selecting portfolio data, settings, documents and the API-key vault; restores can keep unchecked sections unchanged and offer an encrypted safety copy first.",
+        "Optional daily or weekly local snapshots can be restored in the app. Delete all data now requires two confirmations."
+      ]
+    },
     {
       "version": "3.04",
       "notes": [

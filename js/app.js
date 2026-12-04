@@ -5,8 +5,8 @@
   var $ = function (s, r) { return (r || document).querySelector(s); };
   var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
   var UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
-  var STATE_KEY = 'fp_state_v1', CACHE_KEY = 'fp_cache_v1';
-  var APP_VERSION = '3.04';
+  var STATE_KEY = 'fp_state_v1', CACHE_KEY = 'fp_cache_v1', AUTO_BACKUP_KEY = 'fp_state_v1_auto_backup';
+  var APP_VERSION = '3.05';
   var APP_NAME = 'Dugar MarketView', APP_FAMILY = 'Dugar Family';
   var Bridge = window.AndroidBridge || null;
   // Web build: no native bridge, so HTTP goes through js/net.js (CORS relays, queue, cache)
@@ -93,7 +93,26 @@
   function save() {
     try { localStorage.setItem(STATE_KEY, JSON.stringify(S)); }
     catch (e) { toast('Could not save: device storage is full'); }
+    maybeAutoBackup();
     acctChanged(); // 2.9.0: queue an encrypted upload to Google Drive
+  }
+  var autoBackupFailed = false;
+  function autoBackupPrefs() {
+    var p = S && S.settings && S.settings.autoBackup;
+    return { enabled: !p || p.enabled !== false, frequency: p && p.frequency === 'daily' ? 'daily' : 'weekly' };
+  }
+  function maybeAutoBackup() {
+    if (!S || autoBackupFailed) return;
+    var prefs = autoBackupPrefs();
+    if (!prefs.enabled) return;
+    var prior = null;
+    try { prior = JSON.parse(localStorage.getItem(AUTO_BACKUP_KEY) || 'null'); } catch (e) { }
+    var interval = prefs.frequency === 'daily' ? 86400000 : 604800000;
+    if (prior && isFinite(prior.createdAt) && Date.now() - prior.createdAt < interval) return;
+    var d = new Date();
+    var snapshot = { app: 'DugarPortfolio', version: C.STATE_VERSION, appVersion: APP_VERSION, exportedAt: d.toISOString(), createdAt: d.getTime(), sections: ['portfolio', 'settings'], state: S };
+    try { localStorage.setItem(AUTO_BACKUP_KEY, JSON.stringify(snapshot)); }
+    catch (e2) { autoBackupFailed = true; toast('Automatic local backup failed: device storage is full'); }
   }
   var cacheTimer;
   function saveCache() {
@@ -4390,10 +4409,13 @@
     });
     $('#wipe', el).onclick = function () {
       confirmBox('Delete ALL persons, folders, holdings, profiles, documents and saved API keys from this ' + (WEB ? 'browser' : 'phone') + '?', function () {
-        S = C.emptyState(); CACHE = { quotes: {}, navs: {}, news: {} }; memberFilter = ''; personFilter = ''; unlockedUntil = 0;
-        if (window.Vault) Vault.clearDocs().catch(function () { });
-        if (window.Secure) { Secure.vault.reset(); Secure.bio.remove(); } if (window.Account) { Account.clear(); Account.bioForget(); ACC = null; DEK = null; } try { localStorage.removeItem('fp_dbx_on'); } catch (e) { } clsFilter = '';
-        save(); saveCache(); applyTheme(); render(); renderDrawerScope(); toast('All data deleted');
+        confirmBox('This permanently deletes the data on this device, including documents and the automatic local backup. It cannot be undone. Delete everything now?', function () {
+          S = C.emptyState(); CACHE = { quotes: {}, navs: {}, news: {} }; memberFilter = ''; personFilter = ''; unlockedUntil = 0;
+          if (window.Vault) Vault.clearDocs().catch(function (e) { toast('Could not delete documents: ' + e.message); });
+          if (window.Secure) { Secure.vault.reset(); Secure.bio.remove(); } if (window.Account) { Account.clear(); Account.bioForget(); ACC = null; DEK = null; } try { localStorage.removeItem('fp_dbx_on'); } catch (e) { } clsFilter = '';
+          save(); try { localStorage.removeItem(AUTO_BACKUP_KEY); } catch (e2) { toast('Could not delete the automatic backup'); }
+          saveCache(); applyTheme(); render(); renderDrawerScope(); toast('All data deleted');
+        });
       });
     };
   }
@@ -4534,9 +4556,9 @@
   }
   // ---------------- 2.6: encrypted backups (local file + Dropbox app folder) ----------------
   function dbxConnected() { try { return localStorage.getItem('fp_dbx_on') === '1'; } catch (e) { return false; } }
-  function buildBackupObj(withDocs, withKeys) {
+  function buildBackupObj(withDocs, withKeys, selection) {
     var d = new Date();
-    var obj = { app: 'DugarPortfolio', version: C.STATE_VERSION, appVersion: APP_VERSION, exportedAt: d.toISOString(), state: S };
+    var obj = { app: 'DugarPortfolio', version: C.STATE_VERSION, appVersion: APP_VERSION, exportedAt: d.toISOString(), sections: selection ? selection.sections : ['portfolio', 'settings'], state: selection ? selection.state : S };
     if (withKeys && window.Secure) { var rec = Secure.vault.exportRecord(); if (rec) obj.secure = rec; } // stays encrypted with the key-vault passphrase
     return (withDocs && window.Vault ? Vault.exportDocs().then(function (docs) { obj.docs = docs; }) : Promise.resolve()).then(function () { return obj; });
   }
@@ -4594,24 +4616,37 @@
   }
   function openBackup() {
     openSheet('Privacy, backup & restore', function (body) {
+      var prefs = autoBackupPrefs(), autoRaw = null;
+      try { autoRaw = JSON.parse(localStorage.getItem(AUTO_BACKUP_KEY) || 'null'); } catch (e) { }
+      var autoWhen = autoRaw && isFinite(autoRaw.createdAt) ? new Date(autoRaw.createdAt).toLocaleString('en-IN') : 'No snapshot yet';
       var x = '<div class="card soft hint">🔒 Everything stays on this device (browser storage + IndexedDB for documents). Nothing is public. Backups below are encrypted here before they leave the device; only you have the passphrase.</div>';
-      x += '<div class="card soft"><b>🔐 Encrypted backup file (recommended)</b><div class="hint">Same content as the JSON backup, encrypted with your passphrase (AES-256-GCM, PBKDF2). Safe to keep in Drive, email or WhatsApp.</div><label class="row check-row"><input type="checkbox" id="bkKeys" checked> <span>Include the API-key vault <small class="muted">(stays locked with its own passphrase)</small></span></label><button class="btn block" id="encExport" type="button">Download encrypted backup (.dpbk)</button><button class="btn ghost block mt" id="encShare" type="button">Share encrypted backup</button></div>';
+      x += '<div class="card soft"><b>Choose backup contents</b><label class="row check-row"><input type="checkbox" id="bkPortfolio" checked> <span>People, profiles, folders and holdings</span></label><label class="row check-row"><input type="checkbox" id="bkSettings" checked> <span>App settings and portfolio options</span></label><div class="hint">Documents and the API-key vault can be selected separately below.</div></div>';
+      x += '<div class="card soft"><b>🔐 Encrypted backup file (recommended)</b><div class="hint">Selected contents are encrypted on this device with your passphrase (AES-256-GCM, PBKDF2). Safe to keep in Drive, email or WhatsApp.</div><label class="row check-row"><input type="checkbox" id="bkKeys" checked> <span>Include the API-key vault <small class="muted">(stays locked with its own passphrase)</small></span></label><button class="btn block" id="encExport" type="button">Download encrypted backup (.dpbk)</button><button class="btn ghost block mt" id="encShare" type="button">Share encrypted backup</button></div>';
       x += '<div class="card soft"><b>☁️ Dropbox (your own private app folder)</b><div class="hint" id="dbxStat">' + (dbxConnected() ? 'Connected. Backups go to Apps › <i>your app</i> as encrypted .dpbk files.' : 'Not connected. Optional: uses your own Dropbox app; the file is encrypted before upload.') + '</div>' +
         (dbxConnected() ? '<button class="btn block mt" id="dbxUp" type="button">⬆ Back up to Dropbox now</button><button class="btn ghost block mt" id="dbxDown" type="button">⬇ Restore from Dropbox</button><button class="btn ghost block mt" id="dbxOff" type="button">Disconnect Dropbox</button>' : '<button class="btn ghost block mt" id="dbxOn" type="button">Connect Dropbox</button>') + '</div>';
-      x += '<div class="card soft"><b>Export backup (plain JSON)</b><div class="hint">Persons, folders, holdings, profiles and settings in one JSON file' + '.</div>';
+      x += '<div class="card soft"><b>Export backup (plain JSON)</b><div class="hint">The selected portfolio and settings, plus optional documents, in one JSON file.</div>';
       x += '<label class="row check-row"><input type="checkbox" id="bkDocs"> <span>Include documents <small class="muted" id="bkDocInfo">(checking…)</small></span></label>';
       x += '<button class="btn block" id="exportBtn">Download backup (JSON)</button><button class="btn ghost block mt" id="shareBtn">Share / save to Drive or WhatsApp</button><button class="btn ghost block mt" id="copyBtn">Copy backup as text</button><button class="btn ghost block mt" id="exportCsv">Export holdings (CSV)</button><div class="hint mt">If download does nothing (common inside in-app browsers), use Share or Copy.</div></div>';
-      x += '<div class="card soft"><b>Restore</b><div class="hint">Works with backups from this app and the older Family Portfolio app (they are upgraded automatically). Replaces the data on this device.</div><button class="btn ghost block mt" id="restoreBtn">Restore from backup file</button><input type="file" id="restoreIn" accept=".json,.txt,.dpbk,application/json,application/octet-stream,text/*" hidden><button class="btn ghost block mt" id="pasteBtn">Paste backup text</button><textarea id="pasteIn" rows="5" placeholder="Paste the copied backup text here" style="display:none;width:100%;margin-top:8px"></textarea><button class="btn block mt" id="pasteGo" style="display:none">Restore pasted backup</button></div>';
+      x += '<div class="card soft"><b>Automatic local safety snapshot</b><div class="hint">One rolling snapshot of portfolio data and settings in this browser only. It does not include documents or API keys, is not uploaded, and is lost if browser/site data is cleared. Runs when the app opens or saves data. Dropbox backups remain manual and encrypted.</div><label class="row check-row"><input type="checkbox" id="autoBk"' + (prefs.enabled ? ' checked' : '') + '> <span>Enable local snapshot</span></label><label class="field">Frequency<select id="autoBkFreq" class="input"><option value="daily"' + (prefs.frequency === 'daily' ? ' selected' : '') + '>Daily</option><option value="weekly"' + (prefs.frequency === 'weekly' ? ' selected' : '') + '>Weekly</option></select></label><div class="hint" id="autoBkStatus">Last snapshot: ' + esc(autoWhen) + '</div><button class="btn ghost block mt" id="restoreAuto" type="button"' + (autoRaw ? '' : ' disabled') + '>Restore local snapshot</button></div>';
+      x += '<div class="card soft"><b>Restore</b><div class="hint">Works with backups from this app and the older Family Portfolio app (they are upgraded automatically). Choose which sections to replace; unchecked sections stay as they are.</div><label class="row check-row"><input type="checkbox" id="rsPortfolio" checked> <span>People, profiles, folders and holdings</span></label><label class="row check-row"><input type="checkbox" id="rsSettings" checked> <span>App settings</span></label><label class="row check-row"><input type="checkbox" id="rsDocs" checked> <span>Documents (when included in the backup)</span></label><label class="row check-row"><input type="checkbox" id="rsKeys" checked> <span>API-key vault (when included in the encrypted backup)</span></label><label class="row check-row"><input type="checkbox" id="rsSafety" checked> <span>Download an encrypted safety copy before restoring</span></label><button class="btn ghost block mt" id="restoreBtn">Restore from backup file</button><input type="file" id="restoreIn" accept=".json,.txt,.dpbk,application/json,application/octet-stream,text/*" hidden><button class="btn ghost block mt" id="pasteBtn">Paste backup text</button><textarea id="pasteIn" rows="5" placeholder="Paste the copied backup text here" style="display:none;width:100%;margin-top:8px"></textarea><button class="btn block mt" id="pasteGo" style="display:none">Restore pasted backup</button></div>';
       x += '<p class="hint">⚠️ The plain JSON backup contains profile details (PAN, Aadhaar, bank accounts) in readable form; prefer the encrypted backup. Restore accepts both (.dpbk and .json).</p>';
       body.innerHTML = x;
       if (window.Vault) Vault.listDocs().then(function (l) { var sz = l.reduce(function (a, d) { return a + (d.size || 0); }, 0); $('#bkDocInfo', body).textContent = '(' + l.length + ' file' + (l.length === 1 ? '' : 's') + ', ' + fmtSize(sz) + (sz > 20 * 1048576 ? ', large' : '') + ')'; if (!l.length) $('#bkDocs', body).disabled = true; }).catch(function () { $('#bkDocInfo', body).textContent = '(unavailable)'; });
+      function backupSelection() {
+        var sections = [], state = { version: C.STATE_VERSION };
+        if ($('#bkPortfolio', body).checked) {
+          sections.push('portfolio');
+          Object.keys(S).forEach(function (k) { if (k !== 'settings') state[k] = S[k]; });
+        }
+        if ($('#bkSettings', body).checked) { sections.push('settings'); state.settings = S.settings; }
+        if (!sections.length) { toast('Select portfolio data or settings to back up'); return null; }
+        return { sections: sections, state: state };
+      }
       function buildBackup() {
-        var d = new Date(), name = 'dugar-portfolio-' + C.isoDate(d) + '.json';
-        var obj = { app: 'DugarPortfolio', version: C.STATE_VERSION, appVersion: APP_VERSION, exportedAt: d.toISOString(), state: S };
+        var name = 'dugar-portfolio-' + C.isoDate(new Date()) + '.json', selection = backupSelection();
+        if (!selection) return Promise.reject(new Error('Choose at least one backup section'));
         var withDocs = $('#bkDocs', body).checked && window.Vault;
-        return (withDocs ? Vault.exportDocs().then(function (docs) { obj.docs = docs; }) : Promise.resolve()).then(function () {
-          return { name: name, text: JSON.stringify(obj, null, withDocs ? 0 : 2) };
-        });
+        return buildBackupObj(withDocs, false, selection).then(function (obj) { return { name: name, text: JSON.stringify(obj, null, withDocs ? 0 : 2) }; });
       }
       $('#exportBtn', body).onclick = function () {
         buildBackup().then(function (b) { saveFile(b.name, 'application/json', b.text); }).catch(function (e) { toast('Backup failed: ' + e.message); });
@@ -4633,6 +4668,21 @@
       };
       $('#pasteBtn', body).onclick = function () { $('#pasteIn', body).style.display = ''; $('#pasteGo', body).style.display = ''; $('#pasteIn', body).focus(); };
       $('#pasteGo', body).onclick = function () { var t = $('#pasteIn', body).value.trim(); if (!t) return toast('Paste the backup text first'); restoreText(t); };
+      function updateAutoBackupPrefs() {
+        S.settings.autoBackup = { enabled: $('#autoBk', body).checked, frequency: $('#autoBkFreq', body).value };
+        autoBackupFailed = false; save();
+        var saved = null; try { saved = JSON.parse(localStorage.getItem(AUTO_BACKUP_KEY) || 'null'); } catch (e) { }
+        $('#autoBkStatus', body).textContent = 'Last snapshot: ' + (saved && isFinite(saved.createdAt) ? new Date(saved.createdAt).toLocaleString('en-IN') : 'No snapshot yet');
+      }
+      $('#autoBk', body).onchange = updateAutoBackupPrefs;
+      $('#autoBkFreq', body).onchange = updateAutoBackupPrefs;
+      $('#restoreAuto', body).onclick = function () {
+        try {
+          var snapshot = localStorage.getItem(AUTO_BACKUP_KEY);
+          if (!snapshot) return toast('No local snapshot is available');
+          restoreText(snapshot);
+        } catch (e) { toast('Could not read local snapshot: ' + e.message); }
+      };
       $('#exportCsv', body).onclick = function () {
         var t = C.summarize(S, ctx(), {});
         var lines = [['Person', 'Folder', 'Source', 'Type', 'Name', 'Symbol/Code', 'ISIN', 'BSE code', 'Exchange', 'Position', 'Qty/Units', 'Avg price', 'Purchase date', 'Invested', 'Current value', 'Unrealised P&L (statement)', 'Realised P&L', 'P&L', 'P&L %'].join(',')];
@@ -4645,8 +4695,9 @@
       $('#restoreBtn', body).onclick = function () { $('#restoreIn', body).click(); };
       var encBuild = function (cb) {
         if (!window.Secure) return toast('Encryption is not available in this browser');
+        var selection = backupSelection(); if (!selection) return;
         askBackupPass(function (pass, done) {
-          buildBackupObj($('#bkDocs', body).checked, $('#bkKeys', body).checked).then(function (obj) { return encryptBackup(obj, pass); }).then(function (env) { done(); cb(JSON.stringify(env), 'dugar-portfolio-' + C.isoDate(new Date()) + '.dpbk'); }, function (e) { done(e.message); });
+          buildBackupObj($('#bkDocs', body).checked, $('#bkKeys', body).checked, selection).then(function (obj) { return encryptBackup(obj, pass); }).then(function (env) { done(); cb(JSON.stringify(env), 'dugar-portfolio-' + C.isoDate(new Date()) + '.dpbk'); }, function (e) { done(e.message); });
         });
       };
       $('#encExport', body).onclick = function () { encBuild(function (text, name) { saveFile(name, 'application/octet-stream', text); toast('Encrypted backup saved'); }); };
@@ -4669,8 +4720,9 @@
       };
       if ($('#dbxUp', body)) $('#dbxUp', body).onclick = function () {
         withDropbox(function (token) {
+          var selection = backupSelection(); if (!selection) return;
           askBackupPass(function (pass, done) {
-            buildBackupObj($('#bkDocs', body).checked, $('#bkKeys', body).checked).then(function (obj) { return encryptBackup(obj, pass); }).then(function (env) {
+            buildBackupObj($('#bkDocs', body).checked, $('#bkKeys', body).checked, selection).then(function (obj) { return encryptBackup(obj, pass); }).then(function (env) {
               var name = '/dugar-portfolio-' + C.isoDate(new Date()) + '.dpbk';
               return LiveData.Dropbox.upload(token, name, JSON.stringify(env)).then(function (r) { done(); toast('Uploaded to Dropbox: ' + (r.name || name)); var d = Secure.vault.get(); d.dropbox.lastBackup = Date.now(); Secure.vault.put(d); });
             }).catch(function (e) { done(e.message); });
@@ -4699,13 +4751,55 @@
           var err = C.validateBackup(obj);
           if (err) return toast('Invalid backup: ' + err);
           var st = JSON.parse(JSON.stringify(obj.state || obj)), docs = Array.isArray(obj.docs) ? obj.docs : null;
+          var hasSections = Array.isArray(obj.sections);
+          var hasPortfolio = !hasSections || obj.sections.indexOf('portfolio') >= 0;
+          var hasSettings = !hasSections || obj.sections.indexOf('settings') >= 0;
+          var doPortfolio = $('#rsPortfolio', body).checked && hasPortfolio;
+          var doSettings = $('#rsSettings', body).checked && hasSettings;
+          var doDocs = $('#rsDocs', body).checked && docs !== null;
+          var doKeys = $('#rsKeys', body).checked && !!obj.secure && !!window.Secure;
+          var parts = [];
+          if (doPortfolio) parts.push('people, folders and holdings');
+          if (doSettings) parts.push('settings');
+          if (doDocs) parts.push(docs.length + ' documents');
+          if (doKeys) parts.push('API-key vault');
+          if (!parts.length) return toast('This backup has none of the selected sections');
           var old = (st.version || 1) < C.STATE_VERSION;
-          confirmBox('Replace current data with this backup (' + st.members.length + ' folders, ' + st.holdings.length + ' holdings' + (docs ? ', ' + docs.length + ' documents' : '') + (old ? ', older format: will be upgraded' : '') + ')?', function () {
-            S = C.migrate(st); mfReclassify(null, true); C.setCustomBrokers(S.customBrokers || []); C.setExtraHolidays(S.settings && S.settings.extraHolidays); memberFilter = ''; personFilter = ''; clsFilter = ''; unlockedUntil = 0; save(); applyTheme(); applyLayout();
-            if (obj.secure && window.Secure) { try { if (!Secure.vault.exists()) { Secure.vault.importRecord(obj.secure); toast('API-key vault restored (locked with its own passphrase)'); } else setTimeout(function () { confirmBox('This backup also has an API-key vault. Replace the keys on this device with it?', function () { Secure.vault.importRecord(obj.secure); toast('API-key vault restored'); render(true); }); }, 600); } catch (e3) { } }
-            var p = docs && window.Vault ? Vault.importDocs(docs, true).then(function (n) { return n; }) : Promise.resolve(-1);
-            p.then(function (n) { while (sheetStack.length) closeTop(); toast('Backup restored' + (n >= 0 ? ' · ' + n + ' documents' : '')); render(); renderDrawerScope(); refreshAll({ force: true }); })
-              .catch(function (e2) { toast('Restored data, but documents failed: ' + e2.message); render(); });
+          var folders = Array.isArray(st.members) ? st.members.length : 0, holdings = Array.isArray(st.holdings) ? st.holdings.length : 0;
+          confirmBox('Restore ' + parts.join(', ') + ' from this backup? Unchecked sections will stay unchanged.' + (doPortfolio ? ' (' + folders + ' folders, ' + holdings + ' holdings' + (old ? ', older format: will be upgraded' : '') + ')' : ''), function () {
+            function applyRestore() {
+              if (doPortfolio || doSettings) {
+                var imported = C.migrate(st), next = JSON.parse(JSON.stringify(S));
+                if (doPortfolio) Object.keys(imported).forEach(function (k) { if (k !== 'settings') next[k] = imported[k]; });
+                if (doSettings) next.settings = imported.settings;
+                S = C.migrate(next);
+                mfReclassify(null, true); C.setCustomBrokers(S.customBrokers || []); C.setExtraHolidays(S.settings && S.settings.extraHolidays);
+                memberFilter = ''; personFilter = ''; clsFilter = ''; unlockedUntil = 0; save(); applyTheme(); applyLayout();
+              }
+              function importVault() {
+                try { Secure.vault.importRecord(obj.secure); toast('API-key vault restored'); render(true); }
+                catch (e3) { toast('Could not restore API-key vault: ' + e3.message); }
+              }
+              if (doKeys) {
+                if (!Secure.vault.exists()) importVault();
+                else setTimeout(function () {
+                  confirmBox('This backup also has an API-key vault. Replace the keys on this device with it?', importVault);
+                }, 600);
+              }
+              var p = doDocs && window.Vault ? Vault.importDocs(docs, true).then(function (n) { return n; }) : Promise.resolve(-1);
+              p.then(function (n) { while (sheetStack.length) closeTop(); toast('Backup restored' + (n >= 0 ? ' · ' + n + ' documents' : '')); render(); renderDrawerScope(); refreshAll({ force: true }); })
+                .catch(function (e2) { toast('Restored data, but documents failed: ' + e2.message); render(); });
+            }
+            if (!$('#rsSafety', body).checked) return applyRestore();
+            if (!window.Secure) return toast('Encrypted safety copies are unavailable; uncheck the safety-copy option to continue');
+            askBackupPass(function (pass, done) {
+              buildBackupObj(true, true, { sections: ['portfolio', 'settings'], state: S }).then(function (backup) {
+                return encryptBackup(backup, pass);
+              }).then(function (envelope) {
+                var name = 'dugar-portfolio-before-restore-' + C.isoDate(new Date()) + '.dpbk';
+                saveFile(name, 'application/octet-stream', JSON.stringify(envelope)); done(); applyRestore();
+              }).catch(function (e3) { done('Could not create the safety copy: ' + e3.message); });
+            });
           });
         } catch (e2) { toast('Could not read backup: ' + e2.message); }
       }
@@ -9067,7 +9161,7 @@
   }
 
   function boot() {
-    load(); applyTheme(); applyLayout(); bindFab(); bindOverflowMenu();
+    load(); maybeAutoBackup(); applyTheme(); applyLayout(); bindFab(); bindOverflowMenu();
     window.addEventListener('pagehide', flushUi); document.addEventListener('visibilitychange', function () { if (document.hidden) flushUi(); }); setTimeout(purgeTrash, 5000); setTimeout(function () { ensureMfCodes(); }, 2500);
     document.addEventListener('click', function (e) {
       var tile = e.target && e.target.closest && e.target.closest('.qtile, [data-tab], [data-navroute], .nav-route, .drawer-nav button, .fund-sections button, .candle-types button, .menu-row, .bottom-nav button, .nav-rail button, .nav-rudder button');

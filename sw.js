@@ -46,8 +46,9 @@
  * 3.02: refreshes this site's shell after removing the stale Downloads badge and clarifying update notes.
  * 3.03: optional selected-person portfolio value and day change in the market cube.
  * 3.04: advanced Downloads options: document selection, custom export name and export version label.
+ * 3.05: selective backup/restore, encrypted pre-restore safety copies, weekly/daily local snapshots, and double-confirmed data deletion.
  * Bump VERSION whenever any shell file changes so clients pick up the new build. */
-var VERSION = 'b2-web-v3.04';
+var VERSION = 'b2-web-v3.05';
 var SHELL = [
   './', 'index.html', 'manifest.webmanifest',
   'css/app.css', 'css/themes2.css', 'css/kits-2-18.css', 'js/market.js', 'js/commodities.js', 'js/mflist.js', 'data/mf-schemes.json', 'data/mf-cats.json', 'js/barstore.js', 'js/mfrating.js',
