@@ -2062,6 +2062,15 @@ html[data-theme="gadget"] .drawer .ds-chip.on, html[data-theme="gadget"] .drawer
 .dl-row small { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; line-height: 1.35; }
 .dl-ic { width: 36px; height: 36px; flex: none; border-radius: 10px; display: grid; place-items: center; background: linear-gradient(135deg, var(--accent), var(--accent2)); font-size: 17px; }
 .dl-btns { display: flex; gap: 6px; flex: none; align-items: center; }
+.dl-advanced { margin-top: 12px; border: 1px solid rgba(255,255,255,.38); border-radius: 12px; background: rgba(255,255,255,.10); color: #fff; }
+.dl-advanced summary { cursor: pointer; padding: 10px 12px; font-weight: 700; }
+.dl-advanced-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding: 0 12px 12px; }
+.dl-advanced-grid .field { margin: 0; }
+.dl-advanced-grid input[type="text"] { width: 100%; }
+.dl-check { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 700; }
+.dl-check input, .dl-select input { accent-color: var(--accent); }
+.dl-select { display: grid; place-items: center; width: 22px; flex: 0 0 22px; }
+@media (max-width: 520px) { .dl-advanced-grid { grid-template-columns: 1fr; } }
 .mig-card { border-left: 4px solid var(--accent); }
 .mf-folio { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; margin: 6px 0 2px; padding: 8px 10px; border-radius: 10px; background: var(--card2); }
 .mf-folio small { color: var(--muted); font-size: 12px; }

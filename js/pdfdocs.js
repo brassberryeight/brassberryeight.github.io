@@ -730,7 +730,9 @@
       var dd = pageDoc[i] || cur;
       pdf.setDrawColor(c1[0], c1[1], c1[2]); pdf.setLineWidth(0.4); pdf.line(M, H - 11, W - M, H - 11);
       pdf.setFont(FONT, 'normal'); pdf.setFontSize(7.2); pdf.setTextColor(MUTED[0], MUTED[1], MUTED[2]);
-      pdf.text(T('Dugar Portfolio  ·  ' + dd.title + '  ·  ' + dd.who), M, H - 6.5, { maxWidth: W - 2 * M - 30 });
+      var versionText = String(opts.appVersion || '').replace(/[^A-Za-z0-9.\- ]/g, '').trim();
+      var footerText = 'Dugar Portfolio' + (versionText ? ' v' + versionText : '') + '  ·  ' + dd.title + '  ·  ' + dd.who;
+      pdf.text(T(footerText), M, H - 6.5, { maxWidth: W - 2 * M - 30 });
       pdf.setFont(FONT, 'bold'); pdf.setTextColor(c1[0], c1[1], c1[2]); pdf.text('Page ' + i + ' of ' + n, W - M, H - 6.5, { align: 'right' });
     }
     pdf.setProperties({ title: T(docs.length === 1 && docs[0] ? docs[0].title + ' · ' + docs[0].who : 'Dugar Portfolio downloads'), creator: 'Dugar Portfolio', author: 'Dugar Portfolio' });

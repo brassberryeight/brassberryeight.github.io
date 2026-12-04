@@ -1,9 +1,15 @@
 {
-  "version": "3.03",
+  "version": "3.04",
   "notes": [
-    "Optional market cube portfolio face: when a person is selected, shows their combined account value and today's (or last session's) gain in rupees and percent. It is off by default and respects Hide amounts."
+    "Downloads now includes advanced options for selecting documents, choosing a custom export name and setting a version label. The selected version is shown in PDF footers and is remembered for the next export."
   ],
   "history": [
+    {
+      "version": "3.04",
+      "notes": [
+        "Downloads now includes advanced options for selecting documents, choosing a custom export name and setting a version label. The selected version is shown in PDF footers and is remembered for the next export."
+      ]
+    },
     {
       "version": "3.03",
       "notes": [
