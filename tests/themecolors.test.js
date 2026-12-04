@@ -21,7 +21,7 @@ check('3.10 is newer than 3.05 and every 3.01-3.09', function () {
 check('update screen lists only releases newer than the installed 3.05', function () {
   var hist = JSON.parse(fs.readFileSync(path.join(root, 'version.json'), 'utf8')).history;
   var shown = hist.filter(function (h) { return verNewer(h.version, '3.05'); }).map(function (h) { return h.version; });
-  assert.deepStrictEqual(shown, ['3.10']);
+  assert.deepStrictEqual(shown, ['3.11', '3.10']);
 });
 check('APP_VERSION, sw.js VERSION and version.json agree', function () {
   var v = JSON.parse(fs.readFileSync(path.join(root, 'version.json'), 'utf8')).version;

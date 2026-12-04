@@ -1,7 +1,7 @@
 {
-  "name": "Dugar MarketView · Dugar Family",
-  "short_name": "Dugar MarketView",
-  "description": "Dugar MarketView · Dugar Family: track family stocks, mutual funds, FDs and more, with live NSE/BSE prices. Data stays on your device.",
+  "name": "MarketView · Dugar Family",
+  "short_name": "MarketView",
+  "description": "MarketView · Dugar Family: track family stocks, mutual funds, FDs and more, with live NSE/BSE prices. Data stays on your device.",
   "id": "./",
   "start_url": "./?source=pwa",
   "scope": "./",

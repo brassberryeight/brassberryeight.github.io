@@ -4,6 +4,11 @@
 
 Family portfolio tracker (stocks, MFs, FDs, PPF/EPF/NPS…). Static PWA: all data stays in the browser on the device; optional account (2.9.0) keeps an encrypted copy in the user's own Google Drive (no server).
 
+## New in 3.11
+- The app is now called **MarketView** (top bar, menu, Home banner, start screen, sign-in and install screens, PDF headers and footers, page title, manifest `name` / `short_name`).
+- *Settings › App name* has two fields, **App name** (default MarketView) and **Subtitle** (default Dugar Family), with Save and Reset to default. Values are kept in `S.settings.appName` / `S.settings.appSub` inside `fp_state_v1`, so they sync and back up with the other settings. `js/appname.js` (`AppName.get` / `toSettings`) trims them, caps them at 30 characters and falls back to the default when empty; only non-default values are stored.
+- The start screen's golden letter-by-letter title now shows the name over the subtitle. It reads them from `fp_ui_hint` before the app loads, shrinks long text to fit and shortens the per-letter delay so any length finishes in time. PDFs get the values through `opts.appName` / `opts.appSub` (`PdfDocs.brandText`). Tests: `tests/appname.test.js`.
+
 ## New in 3.10
 - Everything follows the colour theme you pick. The Home banner (`.mkt-hero`) now builds its background, title, family line, status, chart and underline from the theme (`--accent`, `--accent2`, `--card`, `--text`, `--gain`, `--loss`) instead of fixed navy and gold. Text stays readable in light, dark and High Contrast themes.
 - Hero cards (`.hero`, including the person and folder summary cards, which no longer use the person colour as background), KPI tiles `.k1`–`.k4` and the SIP box use theme colours. Gain/loss green and red keep their meaning, and person colours stay on avatars and bars.

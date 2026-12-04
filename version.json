@@ -1,10 +1,15 @@
 {
-  "version": "3.10",
+  "version": "3.11",
   "notes": [
-    "Colours now follow the theme you pick: the Home banner (name, family line, market status and chart), the summary cards, the coloured tiles and the SIP box all change with your theme, including light, dark and High Contrast.",
-    "PDF downloads use your theme's colours for the header, section titles, table rows and bars, and keep the header text easy to read."
+    "App is now called MarketView. Settings › App name lets you change the name and the line under it (Dugar Family)."
   ],
   "history": [
+    {
+      "version": "3.11",
+      "notes": [
+        "App is now called MarketView. Settings › App name lets you change the name and the line under it (Dugar Family)."
+      ]
+    },
     {
       "version": "3.10",
       "notes": [

@@ -585,6 +585,7 @@
   // (rows are arrays, or {group:true,c} / {sub:true,c} objects; never read .group on an array: newer browsers have Array.prototype.group)
   function isGrp(r) { return !!r && !Array.isArray(r) && !!r.group; }
   function isSub(r) { return !!r && !Array.isArray(r) && !!r.sub; }
+  function brandText(v, def) { v = String(v === undefined || v === null ? '' : v).replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 30).trim(); return v || def; }
   function render(docs, opts) {
     opts = opts || {};
     var J = root.jspdf && root.jspdf.jsPDF; if (!J) throw new Error('PDF library not loaded');
@@ -603,19 +604,21 @@
     var W = 210, H = 297, M = 12, y = 0, cur = null, first = true;
     var genAt = new Date(opts.now || Date.now()).toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' }) + ' IST';
     var pageDoc = {};
+    // 3.11: app name + subtitle from Settings › App name (defaults MarketView · Dugar Family)
+    var brand = brandText(opts.appName, 'MarketView'), brandLine = brand + '  ·  ' + brandText(opts.appSub, 'Dugar Family');
     function band(tall) {
       var hgt = tall ? 34 : 13, steps = 48;
       for (var i = 0; i < steps; i++) { var c = mix(c1, c2, i / (steps - 1)); pdf.setFillColor(c[0], c[1], c[2]); pdf.rect(W * i / steps, 0, W / steps + 0.4, hgt, 'F'); }
       pdf.setFillColor(255, 255, 255); pdf.setGState && pdf.setGState(new pdf.GState({ opacity: 0.12 })); pdf.circle(W - 18, tall ? 6 : 2, tall ? 26 : 12, 'F'); pdf.circle(W - 52, tall ? 36 : 16, tall ? 14 : 7, 'F'); pdf.setGState && pdf.setGState(new pdf.GState({ opacity: 1 }));
       pdf.setTextColor(HEAD[0], HEAD[1], HEAD[2]);
       if (tall) {
-        pdf.setFont(FONT, 'bold'); pdf.setFontSize(9); pdf.text(T('DUGAR PORTFOLIO'), M, 9);
+        pdf.setFont(FONT, 'bold'); pdf.setFontSize(9); pdf.text(T(brandLine.toUpperCase()), M, 9);
         pdf.setFontSize(17); pdf.text(T(cur.title), M, 19, { maxWidth: W - 2 * M });
         pdf.setFont(FONT, 'normal'); pdf.setFontSize(9.5); pdf.text(T(cur.who + (cur.sub ? '  ·  ' + cur.sub : '')), M, 25.5, { maxWidth: W - 2 * M });
         pdf.setFontSize(8); pdf.text(T('Generated ' + genAt), M, 30.5);
         return hgt + 6;
       }
-      pdf.setFont(FONT, 'bold'); pdf.setFontSize(8.5); pdf.text(T('Dugar Portfolio  ·  ' + cur.title), M, 8.3);
+      pdf.setFont(FONT, 'bold'); pdf.setFontSize(8.5); pdf.text(T(brand + '  ·  ' + cur.title), M, 8.3);
       pdf.setFont(FONT, 'normal'); pdf.text(T(cur.who), W - M, 8.3, { align: 'right' });
       return hgt + 5;
     }
@@ -742,11 +745,11 @@
       pdf.setDrawColor(c1[0], c1[1], c1[2]); pdf.setLineWidth(0.4); pdf.line(M, H - 11, W - M, H - 11);
       pdf.setFont(FONT, 'normal'); pdf.setFontSize(7.2); pdf.setTextColor(MUTED[0], MUTED[1], MUTED[2]);
       var versionText = String(opts.appVersion || '').replace(/[^A-Za-z0-9.\- ]/g, '').trim();
-      var footerText = 'Dugar Portfolio' + (versionText ? ' v' + versionText : '') + '  ·  ' + dd.title + '  ·  ' + dd.who;
+      var footerText = brand + (versionText ? ' v' + versionText : '') + '  ·  ' + dd.title + '  ·  ' + dd.who;
       pdf.text(T(footerText), M, H - 6.5, { maxWidth: W - 2 * M - 30 });
       pdf.setFont(FONT, 'bold'); pdf.setTextColor(c1[0], c1[1], c1[2]); pdf.text('Page ' + i + ' of ' + n, W - M, H - 6.5, { align: 'right' });
     }
-    pdf.setProperties({ title: T(docs.length === 1 && docs[0] ? docs[0].title + ' · ' + docs[0].who : 'Dugar Portfolio downloads'), creator: 'Dugar Portfolio', author: 'Dugar Portfolio' });
+    pdf.setProperties({ title: T(docs.length === 1 && docs[0] ? docs[0].title + ' · ' + docs[0].who : brand + ' downloads'), creator: brand, author: brandLine });
     return pdf;
   }
   function toBlob(docs, opts) { return render(docs, opts).output('blob'); }
@@ -789,7 +792,7 @@
 
   var PdfDocs = {
     catalog: catalog, familyProfile: familyProfile, personDoc: personDoc, mfDoc: mfDoc, fdDoc: fdDoc, stocksDoc: stocksDoc, otherDoc: otherDoc, sgbDoc: sgbDoc, bondDoc: bondDoc, allHoldingsDoc: allHoldingsDoc,
-    docsIndex: docsIndex, reportDoc: reportDoc, excelSheets: excelSheets, REPORTS: REPORTS.map(function (r) { return { id: r[0], title: r[1], desc: r[2] }; }),
+    docsIndex: docsIndex, brandText: brandText, reportDoc: reportDoc, excelSheets: excelSheets, REPORTS: REPORTS.map(function (r) { return { id: r[0], title: r[1], desc: r[2] }; }),
     scopeName: scopeName, mask: mask, maskPan: maskPan, clean: clean, render: render, toBlob: toBlob, toBytes: toBytes, zip: zip, crc32: crc32, themeColors: themeColors, contrast: contrast
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = PdfDocs;

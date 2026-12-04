@@ -916,15 +916,16 @@ body.layout-compact .drawer-nav button { padding: 9px 12px; font-size: 14px; }
 .splash-f68 img { display: block; width: 100%; height: auto; max-width: none; filter: drop-shadow(0 2px 2px rgba(0, 0, 0, .75)); }
 .splash-title { position: absolute; left: 0; right: 0; top: 85.4%; top: min(85.4%, calc(100% - 7.8cqh - 30px - env(safe-area-inset-bottom, 0px))); display: flex; flex-direction: column; align-items: center; text-align: center; pointer-events: none;
   font-family: Cinzel, "Trajan Pro", "Cormorant Garamond", "Palatino Linotype", Palatino, Georgia, "Times New Roman", serif; font-weight: 600; text-transform: uppercase; line-height: 1.05; white-space: nowrap; }
-.splash-l1 { font-size: min(3.2vh, 7.4vw); font-size: min(3.2cqh, 7.4vw); letter-spacing: .14em; padding-left: .14em; }
-.splash-l2 { font-size: min(2.2vh, 5vw); font-size: min(2.2cqh, 5vw); letter-spacing: .42em; padding-left: .42em; }
-.splash-title .cw { display: inline-block; }
+.splash-l1 { font-size: calc(min(3.2vh, 7.4vw) * var(--fit, 1)); font-size: calc(min(3.2cqh, 7.4vw) * var(--fit, 1)); letter-spacing: .14em; padding-left: .14em; }
+.splash-l2 { font-size: calc(min(2.2vh, 5vw) * var(--fit, 1)); font-size: calc(min(2.2cqh, 5vw) * var(--fit, 1)); letter-spacing: .42em; padding-left: .42em; }
+.splash-title .cw { display: inline-block; white-space: nowrap; }
+.splash-l1, .splash-l2 { max-width: 94vw; white-space: normal; } /* 3.11: a long custom name wraps between words */
 .splash-title .cw > span { display: inline-block; color: #d9b45c; /* fallback without background-clip */
   background: linear-gradient(105deg, transparent 38%, rgba(255, 250, 225, .95) 50%, transparent 62%) 160% 0 / 300% 100% no-repeat,
     linear-gradient(180deg, #fbeab0 0%, #e5c06a 34%, #b48631 56%, #8a6222 66%, #d6ad55 88%, #f1d68c 100%);
   -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; color: transparent;
   filter: drop-shadow(0 1px 0 rgba(0, 0, 0, .85)) drop-shadow(0 -1px 0 rgba(255, 236, 180, .18));
-  opacity: 0; animation: splashLetter .62s cubic-bezier(.2, .8, .2, 1) calc(.75s + var(--i) * 70ms) forwards, splashShimmer 2.6s ease-in-out calc(2.7s + var(--i) * 45ms) infinite; }
+  opacity: 0; animation: splashLetter .62s cubic-bezier(.2, .8, .2, 1) calc(.75s + var(--i) * var(--step, 70ms)) forwards, splashShimmer 2.6s ease-in-out calc(2.7s + var(--i) * 45ms) infinite; }
 .splash-rule { display: block; width: min(19cqh, 46vw); height: 1px; margin: .9cqh 0; background: linear-gradient(90deg, transparent, #c9a24b 30%, #f3dc9a 50%, #c9a24b 70%, transparent);
   transform: scaleX(0); opacity: 0; animation: splashRule .8s ease-out 1.7s forwards; }
 .splash-skip { position: absolute; z-index: 2; left: 0; right: 0; text-align: center; bottom: calc(12px + env(safe-area-inset-bottom, 0px)); color: rgba(243, 226, 181, .6);
@@ -943,8 +944,8 @@ body.layout-compact .drawer-nav button { padding: 9px 12px; font-size: 14px; }
   .splash-cover { object-position: 50% 40%; transform-origin: 50% 36%; }
   .splash-f68 { top: 63.5%; width: 51vh; width: min(51cqh, 84cqw); }
   .splash-title { top: 75%; }
-  .splash-l1 { font-size: 4.4vh; font-size: min(4.4cqh, 6.4cqw); }
-  .splash-l2 { font-size: 3vh; font-size: min(3cqh, 4.4cqw); }
+  .splash-l1 { font-size: calc(4.4vh * var(--fit, 1)); font-size: calc(min(4.4cqh, 6.4cqw) * var(--fit, 1)); }
+  .splash-l2 { font-size: calc(3vh * var(--fit, 1)); font-size: calc(min(3cqh, 4.4cqw) * var(--fit, 1)); }
   .splash-rule { width: 30cqh; margin: 1.2cqh 0; }
 }
 @keyframes splashCover { from { opacity: 0; transform: scale(1.06); filter: brightness(.6); } 14% { opacity: 1; } to { opacity: 1; transform: scale(1); filter: none; } }
@@ -1005,7 +1006,7 @@ body.layout-grid .dgrid { grid-template-columns: minmax(0, 1fr); }
 /* bottom nav: room for 5 short labels on a 360 px phone */
 .bottom-nav button span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 
-/* --- branding: "Dugar MarketView" with "Dugar Family" below --- */
+/* --- branding: "MarketView" with "Dugar Family" below (3.11: both set in Settings › App name) --- */
 .tb-titles { display: flex; flex-direction: column; min-width: 0; }
 .tb-sub { font-size: 11px; font-weight: 600; color: var(--muted); letter-spacing: .3px; line-height: 1.1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tb-sub[hidden] { display: none; }

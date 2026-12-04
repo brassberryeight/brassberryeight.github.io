@@ -1,4 +1,4 @@
-/* Dugar MarketView - UI */
+/* MarketView - UI */
 (function () {
   'use strict';
   var C = window.Core;
@@ -6,8 +6,11 @@
   var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
   var UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
   var STATE_KEY = 'fp_state_v1', CACHE_KEY = 'fp_cache_v1', AUTO_BACKUP_KEY = 'fp_state_v1_auto_backup';
-  var APP_VERSION = '3.10';
-  var APP_NAME = 'Dugar MarketView', APP_FAMILY = 'Dugar Family';
+  var APP_VERSION = '3.11';
+  // 3.11: the name and the line under it come from Settings › App name (js/appname.js); before the state loads (sign-in,
+  // lock screen) the last values shown on this device are read from the UI hint
+  var APP_NAME = 'MarketView', APP_FAMILY = 'Dugar Family';
+  (function () { try { var h = JSON.parse(localStorage.getItem('fp_ui_hint') || 'null') || {}, n = window.AppName ? AppName.get({ appName: h.appName, appSub: h.appSub }) : null; if (n) { APP_NAME = n.name; APP_FAMILY = n.sub; } } catch (e) { } })();
   var Bridge = window.AndroidBridge || null;
   // Web build: no native bridge, so HTTP goes through js/net.js (CORS relays, queue, cache)
   var WEB = !(Bridge && Bridge.httpGet) && !!window.WebNet;
@@ -911,7 +914,20 @@
       d.style.setProperty('--menu-line', light ? 'rgba(20,30,45,.16)' : 'rgba(255,255,255,.16)');
     }
   }
+  function applyAppName() {
+    if (!window.AppName || !S) return;
+    var n = AppName.get(S.settings);
+    APP_NAME = n.name; APP_FAMILY = n.sub;
+    var t = $('#tbTitle'); if (t && tab === 'dashboard') t.textContent = APP_NAME;
+    var ts = $('#tbSub'); if (ts) ts.textContent = APP_FAMILY;
+    var sb = $('.side-brand b'); if (sb) sb.textContent = APP_NAME;
+    var ss = $('.side-brand .sb-sub'); if (ss) ss.textContent = APP_FAMILY;
+    var hn = $('#mktHero .mh-gold'); if (hn) hn.textContent = APP_NAME;
+    var hs = $('#mktHero .mh-sub'); if (hs) hs.textContent = APP_FAMILY;
+    if (tab === 'dashboard') document.title = APP_NAME + ' · ' + APP_FAMILY;
+  }
   function applyTheme() {
+    applyAppName();
     applyDataStyle();
     var th = S.settings.theme || 'auto', ti = themeInfo(th);
     var sysDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
@@ -960,7 +976,7 @@
   function writeUiHint() {
     if (!S) return;
     var d = document.documentElement, a = window.ThemeOpts ? ThemeOpts.appearance(S.settings) : {};
-    try { localStorage.setItem('fp_ui_hint', JSON.stringify({ dark: d.classList.contains('dark'), theme: d.getAttribute('data-theme') || '', layout: layoutName(), font: a.font || '', pattern: a.pattern || '', cstyle: a.cardStyle || '', corners: a.corners || '', side: a.sideTone || '', rail: a.sidebar === 'rail', menuColor: menuColorMode(), menuCustomColor: menuColorMode() === 'custom' ? menuCustomColor() : '', menuIconColor: menuIconColorMode(), menuDark: menuColorMode() === 'dark' })); } catch (e) { }
+    try { localStorage.setItem('fp_ui_hint', JSON.stringify({ appName: APP_NAME, appSub: APP_FAMILY, dark: d.classList.contains('dark'), theme: d.getAttribute('data-theme') || '', layout: layoutName(), font: a.font || '', pattern: a.pattern || '', cstyle: a.cardStyle || '', corners: a.corners || '', side: a.sideTone || '', rail: a.sidebar === 'rail', menuColor: menuColorMode(), menuCustomColor: menuColorMode() === 'custom' ? menuCustomColor() : '', menuIconColor: menuIconColorMode(), menuDark: menuColorMode() === 'dark' })); } catch (e) { }
   }
   // 2.13.0: appearance taps are saved on this device only, coalesced (one write for a burst of taps). They do not
   // mark the portfolio as changed, so no encrypted Google Drive upload of the whole portfolio runs per tap; the
@@ -2817,7 +2833,7 @@
     var no = $('[data-yn="0"]', bg); if (no) try { no.focus(); } catch (e) { }
   }
   function askExit() {
-    yesNo('Exit app?', 'Do you want to exit Dugar MarketView?', 'Exit', 'Stay', function (yes) {
+    yesNo('Exit app?', 'Do you want to exit ' + APP_NAME + '?', 'Exit', 'Stay', function (yes) {
       if (yes) doExit();
       else syncBackGuard();
     });
@@ -4350,6 +4366,7 @@
   function renderSettings(el) {
     var rows = [
       ['theme', '🎨', 'Theme', 'Colour, grid / layout, navigation, font, pattern, style · now ' + themeSummary()],
+      ['appname', '🏷️', 'App name', APP_NAME + ' · ' + APP_FAMILY + ' (the name and the line under it)'],
       ['account', '☁️', 'Account & Google Drive sync', acctStatus()],
       ['downloads', '⬇️', 'Downloads · PDF & Excel (NEW)', 'Detailed family profile, statements, charts / data-only PDFs and multi-sheet Excel workbook'],
       ['family', '👪', 'Persons & folders', (S.persons || []).length + ' persons · ' + S.members.length + ' folders'],
@@ -4400,6 +4417,7 @@
         else if (k === 'account') openAccount();
         else if (k === 'apikeys') setTab('apikeys');
         else if (k === 'appearance') openAppearance();
+        else if (k === 'appname') openAppNameSettings();
         else if (k === 'backup') openBackup();
         else if (k === 'install') doInstall();
         else if (k === 'reminders') openReminderSettings();
@@ -4446,6 +4464,28 @@
       $('#bhTheme', body).onclick = function () { while (sheetStack.length) closeTop(); setTab('themes'); };
       $('#autoRf', body).onchange = function () { S.settings.autoRefresh = this.checked; save(); };
       $('#spOn2', body).onchange = function () { S.settings.sidePanel = this.checked; save(); renderSidePanel(); };
+    }, '', { size: 'form' });
+  }
+  // 3.11: Settings › App name: the title (Home banner, top bar, menu, start screen, PDFs) and the line under it
+  function openAppNameSettings() {
+    openSheet('App name', function (body) {
+      var D = AppName, cur = D.get(S.settings);
+      var x = '<p class="hint" style="margin-top:0">Shown on the Home banner, top bar, menu, start screen, sign-in screen and PDF downloads. Up to ' + D.MAX + ' characters each; leave empty for the default.</p>';
+      x += fld('App name', inp('an_name', cur.name, 'text', 'maxlength="' + D.MAX + '" autocomplete="off" placeholder="' + esc(D.DEFAULT_NAME) + '"'));
+      x += fld('Subtitle (line under the name)', inp('an_sub', cur.sub, 'text', 'maxlength="' + D.MAX + '" autocomplete="off" placeholder="' + esc(D.DEFAULT_SUB) + '"'));
+      x += '<div class="row" style="gap:8px"><button type="button" class="btn" id="an_save">Save</button><button type="button" class="btn ghost" id="an_reset">Reset to default</button></div>';
+      x += '<p class="hint">Default: <b>' + esc(D.DEFAULT_NAME) + '</b> · ' + esc(D.DEFAULT_SUB) + '. The home-screen icon label set at install time does not change.</p>';
+      body.innerHTML = x;
+      function apply(name, sub) {
+        var v = D.toSettings(name, sub);
+        if (v.appName) S.settings.appName = v.appName; else delete S.settings.appName;
+        if (v.appSub) S.settings.appSub = v.appSub; else delete S.settings.appSub;
+        save(); applyTheme(); render(true); renderSideUser(); setSyncMsg(syncMsg);
+        var n = D.get(S.settings); $('#an_name', body).value = n.name; $('#an_sub', body).value = n.sub;
+        toast('Saved: ' + n.name + ' · ' + n.sub);
+      }
+      $('#an_save', body).onclick = function () { apply($('#an_name', body).value, $('#an_sub', body).value); };
+      $('#an_reset', body).onclick = function () { apply('', ''); };
     }, '', { size: 'form' });
   }
   function openPriceSettings() {
@@ -6415,7 +6455,7 @@
       '&dates=' + compactDay(d) + '/' + compactDay(d2) + '&details=' + encodeURIComponent((m ? m.name + '\n' : '') + 'Principal ' + C.fmtINR(+h.principal || 0, 0) + ' @ ' + (+h.rate || 0) + '%\nMaturity value ' + C.fmtINR(h.maturityAmount || f.maturity, 0) + '\n(' + APP_NAME + ')');
   }
   function exportFdIcs(list) {
-    var cfg = remCfg(), lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Dugar MarketView//FD reminders//EN', 'CALSCALE:GREGORIAN'], n = 0;
+    var cfg = remCfg(), lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//MarketView//FD reminders//EN', 'CALSCALE:GREGORIAN'], n = 0;
     var esc2 = function (t) { return String(t).replace(/[\\;,]/g, function (c) { return '\\' + c; }).replace(/\n/g, '\\n'); };
     list.forEach(function (h) {
       var f = C.fdValue(h); if (!f.maturityDate) return; n++;
@@ -8041,7 +8081,7 @@
     var chart = heroChartSvg();
     setTimeout(heroKick, 0);
     return '<div class="mkt-hero span2' + (chart ? ' has-chart' : '') + '" id="mktHero"><img src="img/market-hero.svg" alt="" class="mkt-hero-img" width="1200" height="360"><div class="mh-chartbox">' + chart + '</div>' +
-      '<div class="mh-body"><div class="mkt-hero-txt"><div class="mh-name"><span class="mh-gold">' + esc(APP_NAME) + '</span></div><div class="mh-sub">' + APP_FAMILY + '</div><div class="mh-meta">' + heroStatusHtml() + '</div></div>' +
+      '<div class="mh-body"><div class="mkt-hero-txt"><div class="mh-name"><span class="mh-gold">' + esc(APP_NAME) + '</span></div><div class="mh-sub">' + esc(APP_FAMILY) + '</div><div class="mh-meta">' + heroStatusHtml() + '</div></div>' +
       heroCubeHtml() + '</div></div>';
   }
   // repaint only the hero's own nodes (no screen re-render)
@@ -10159,7 +10199,7 @@
       toast('Making PDF' + (items.length > 1 ? 's (' + items.length + ')' : '') + '…');
       ensurePdfLib().then(function () { return pdfEnv(items.some(function (i) { return i.id === 'docs'; })); }).then(function (env) {
         var sc = dlScopeVal(), fresh = PdfDocs.catalog(env, sc), byId = {}; fresh.forEach(function (f) { byId[f.id] = f; });
-        var docs = items.map(function (i) { return (byId[i.id] || i).build(); }).filter(Boolean), col = pdfColors(), o = { accent: col.accent, accent2: col.accent2, now: env.now, includeCharts: includeCharts !== false, appVersion: appVersion };
+        var docs = items.map(function (i) { return (byId[i.id] || i).build(); }).filter(Boolean), col = pdfColors(), o = { accent: col.accent, accent2: col.accent2, now: env.now, includeCharts: includeCharts !== false, appVersion: appVersion, appName: APP_NAME, appSub: APP_FAMILY };
         var who = PdfDocs.scopeName(env, sc).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''), day = isoDay(new Date());
         if (mode === 'zip') {
           var files = docs.map(function (d, i) { return { name: ('0' + (i + 1)).slice(-2) + '-' + d.file, data: PdfDocs.toBytes([d], o) }; });
@@ -10269,7 +10309,7 @@
   }
   window.__app = { secure: function () { return window.Secure; }, live: function () { return LIVE; }, setCls: function (c) { setClsFilter(c); }, sectorOf: function (ys, sym) { return sectorOf(ys, sym); }, appLocked: function () { return appLocked; }, unlockKeys: function (cb) { unlockKeys(cb); }, state: function () { return S; }, openForm: function (t, h) { openForm(t, h); }, refreshAll: refreshAll, httpGet: httpGet, exchangeQuote: exchangeQuote, EX: EX, setScope: setScope, setTab: function (t) { setTab(t); }, openProfile: function (id) { openProfile(id); }, openSyncPreview: openSyncPreview, openPreview: function (r) { openPreview(r); }, openStockSheet: function (id, o) { openStockSheet(id, o); }, setHoldView: function (v) { S.settings.holdView = v; render(); }, cache: function () { return CACHE; } };
   Object.assign(window.__app, { openAccountsCheck: function (pid) { openAccountsCheck(pid); }, openManageProfiles: function () { openManageProfiles(); }, addProfile: function () { addProfileForm(); }, audit: function () { return accountsAudit(true); }, undoLast: function (q) { undoLast(q); }, snaps: function () { return snapList().map(function (r) { return r.label; }); }, editSubFolder: function (id) { editSubFolder(id); }, deleteProfile: function (id) { deleteProfileFlow(id); }, deleteFolder: function (id) { deleteFolderFlow(id); }, moveHoldings: function (id) { moveHoldingsFlow(id); }, folderLabel: function (id) { return folderLabel(member(id)); } });
-  Object.assign(window.__app, { makePdf: function (ids, mode) { var env0 = { S: S, quotes: CACHE.quotes, navs: CACHE.navs, now: Date.now() }; var it = PdfDocs.catalog(env0, dlScopeVal()).filter(function (x) { return ids.indexOf(x.id) >= 0; }); makePdf(it, mode || 'one'); }, pdfBlob: function (ids, scope) { return ensurePdfLib().then(function () { return pdfEnv(true); }).then(function (env) { var c = PdfDocs.catalog(env, scope || { type: 'family' }).filter(function (x) { return ids.indexOf(x.id) >= 0; }); var col = pdfColors(); return PdfDocs.toBlob(c.map(function (x) { return x.build(); }), { accent: col.accent, accent2: col.accent2 }); }); }, setDlScope: function (s) { dlScope = s; }, ensureMfCodes: ensureMfCodes, chooseMfScheme: chooseMfScheme });
+  Object.assign(window.__app, { makePdf: function (ids, mode) { var env0 = { S: S, quotes: CACHE.quotes, navs: CACHE.navs, now: Date.now() }; var it = PdfDocs.catalog(env0, dlScopeVal()).filter(function (x) { return ids.indexOf(x.id) >= 0; }); makePdf(it, mode || 'one'); }, pdfBlob: function (ids, scope) { return ensurePdfLib().then(function () { return pdfEnv(true); }).then(function (env) { var c = PdfDocs.catalog(env, scope || { type: 'family' }).filter(function (x) { return ids.indexOf(x.id) >= 0; }); var col = pdfColors(); return PdfDocs.toBlob(c.map(function (x) { return x.build(); }), { accent: col.accent, accent2: col.accent2, appVersion: APP_VERSION, appName: APP_NAME, appSub: APP_FAMILY }); }); }, setDlScope: function (s) { dlScope = s; }, ensureMfCodes: ensureMfCodes, chooseMfScheme: chooseMfScheme });
   Object.assign(window.__app, { openNotTrading: function () { openNotTrading(); }, openRenewedFd: function (id) { openRenewedFd(id); }, goDest: function (id) { goDest(id); }, pinToPanel: function (id) { pinToPanel(id); }, navDests: function () { return navDests(); } });
   Object.assign(window.__app, { openOrganise: function () { openOrganise(); }, scopeActions: function (v) { scopeActions(v); }, undoOrganise: function () { undoLast(); }, openAppearance: function () { openAppearance(); }, suggestions: function () { return organiseSuggestions(); }, drawerEdit: function (on) { drawerEdit = !!on; renderDrawerScope(); } });
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
