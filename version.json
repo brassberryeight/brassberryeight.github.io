@@ -1,14 +1,17 @@
 {
-  "version": "3.01",
+  "version": "3.02",
   "notes": [
-    "Signals › Chart patterns: new 🕯️ Candlestick Patterns group, kept in separate Bullish and Bearish tabs. Bullish: Hammer, Dragonfly doji, Bullish engulfing, Piercing line, Morning star, Three white soldiers. Bearish: Shooting star, Gravestone doji, Bearish engulfing, Dark cloud cover, Evening star, Three black crows. Each uses the exact rule from the Candlestick, RSI & VWAP playbook, on the latest true daily candle.",
-    "Each candle row shows where it formed: 📍 at the 20 / 50-day EMA, the anchored VWAP (from the 52-week low or high) or 20-day support / resistance, plus the RSI zone, RSI divergence and the weekly RSI. ⭐ Confluence when location + RSI divergence + the VWAP side all agree. A help card explains every pattern and the weekly RSI regime (bull 40–80, bear 20–60).",
-    "Signals › Chart patterns: new 📶 RSI Signals group, also split Bullish / Bearish (Wilder RSI 14). Bullish: bullish RSI divergence, weekly 40–45 buy zone in a bull regime, RSI breaking above 60 (bear ceiling broken), healthy uptrend 55–62 with RSI rising. Bearish: bearish RSI divergence, weekly bear ceiling 53–62 turning down, bull-regime breakdown below 38, and a ⚠ warning when RSI is 20–35 in a bear regime (an oversold trap, not a buy).",
-    "Bearish tab: 🗓️ Weekly Bearish Screener (weekly close below the 50-week EMA, weekly RSI 53–62, weekly high touching the 20 / 50-week EMA, plus a weekly bearish engulfing, shooting star or dark cloud cover).",
-    "Single candles and the weekly screener do not change the Hold / Watch / Review trend verdict in Suggestions; they are listed as extra points.",
-    "The app now runs at brassberryeight.github.io (copy of brassberry2 2.21.0 with these changes)."
+    "Downloads no longer carries a permanent NEW badge.",
+    "The update screen labels changes since the installed version and lists only releases newer than that version."
   ],
   "history": [
+    {
+      "version": "3.02",
+      "notes": [
+        "Downloads no longer carries a permanent NEW badge.",
+        "The update screen labels changes since the installed version and lists only releases newer than that version."
+      ]
+    },
     {
       "version": "3.01",
       "notes": [

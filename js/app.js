@@ -6,7 +6,7 @@
   var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
   var UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
   var STATE_KEY = 'fp_state_v1', CACHE_KEY = 'fp_cache_v1';
-  var APP_VERSION = '3.01';
+  var APP_VERSION = '3.02';
   var APP_NAME = 'Dugar MarketView', APP_FAMILY = 'Dugar Family';
   var Bridge = window.AndroidBridge || null;
   // Web build: no native bridge, so HTTP goes through js/net.js (CORS relays, queue, cache)
@@ -1501,7 +1501,7 @@
         // only the versions newer than the one installed, newest first
         var groups = (updateInfo.history || []).filter(function (h) { return h && verNewer(h.version, APP_VERSION) && h.notes && h.notes.length; });
         if (!groups.length && updateInfo.notes && updateInfo.notes.length) groups = [{ version: updateInfo.version, notes: updateInfo.notes }];
-        if (groups.length) x += '<div class="card soft"><b>What\'s new</b>' + groups.map(function (h) { return (groups.length > 1 ? '<div class="upd-ver">' + esc(h.version) + '</div>' : '') + '<ul class="upd-notes">' + h.notes.map(function (n) { return '<li>' + esc(n) + '</li>'; }).join('') + '</ul>'; }).join('') + '</div>';
+        if (groups.length) x += '<div class="card soft"><b>What\'s new since ' + esc(APP_VERSION) + '</b>' + groups.map(function (h) { return (groups.length > 1 ? '<div class="upd-ver">' + esc(h.version) + '</div>' : '') + '<ul class="upd-notes">' + h.notes.map(function (n) { return '<li>' + esc(n) + '</li>'; }).join('') + '</ul>'; }).join('') + '</div>';
       }
       x += updateInfo ? '<button class="btn block" id="u_go" type="button">⬇ Update now</button><p class="hint">Your portfolio, profiles and documents stay on this device; only the app files are refreshed.</p>' : '<button class="btn ghost block" id="u_chk" type="button">🔄 Check again</button>';
       body.innerHTML = x;
