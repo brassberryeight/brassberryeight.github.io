@@ -1,10 +1,17 @@
 {
-  "version": "3.05",
+  "version": "3.10",
   "notes": [
-    "Backup and restore now support selecting portfolio data, settings, documents and the API-key vault; restores can keep unchecked sections unchanged and offer an encrypted safety copy first.",
-    "Optional daily or weekly local snapshots can be restored in the app. Delete all data now requires two confirmations."
+    "Colours now follow the theme you pick: the Home banner (name, family line, market status and chart), the summary cards, the coloured tiles and the SIP box all change with your theme, including light, dark and High Contrast.",
+    "PDF downloads use your theme's colours for the header, section titles, table rows and bars, and keep the header text easy to read."
   ],
   "history": [
+    {
+      "version": "3.10",
+      "notes": [
+        "Colours now follow the theme you pick: the Home banner (name, family line, market status and chart), the summary cards, the coloured tiles and the SIP box all change with your theme, including light, dark and High Contrast.",
+        "PDF downloads use your theme's colours for the header, section titles, table rows and bars, and keep the header text easy to read."
+      ]
+    },
     {
       "version": "3.05",
       "notes": [

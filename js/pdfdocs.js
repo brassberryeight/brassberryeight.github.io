@@ -568,6 +568,19 @@
   function hex(c) { c = String(c || '').trim(); var m = c.match(/^#?([0-9a-f]{6})$/i); if (m) { var n = parseInt(m[1], 16); return [n >> 16 & 255, n >> 8 & 255, n & 255]; } m = c.match(/^#?([0-9a-f]{3})$/i); if (m) return m[1].split('').map(function (x) { return parseInt(x + x, 16); }); m = c.match(/rgba?\((\d+)[, ]+(\d+)[, ]+(\d+)/); return m ? [+m[1], +m[2], +m[3]] : null; }
   function mix(a, b, t) { return [0, 1, 2].map(function (i) { return Math.round(a[i] + (b[i] - a[i]) * t); }); }
   function darkEnough(c) { return (c[0] * 299 + c[1] * 587 + c[2] * 114) / 1000 < 170; }
+  // 3.10: PDF colours from the theme the user picked (--accent / --accent2 read at export time). Missing or unreadable
+  // values fall back to the classic blue / purple; a light accent is darkened so white header text stays readable, and
+  // head is the text colour for the header band (white, or dark ink if the band is still light).
+  var PDF_DEF1 = [61, 107, 255], PDF_DEF2 = [124, 77, 255];
+  function relLum(c) { var f = function (v) { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }; return 0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2]); }
+  function contrast(a, b) { var x = relLum(a), y = relLum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); }
+  function themeColors(accent, accent2) {
+    var c1 = hex(accent) || PDF_DEF1, c2 = hex(accent2) || (hex(accent) ? c1 : PDF_DEF2), W = [255, 255, 255], INK = [33, 37, 52];
+    var deepen = function (c) { for (var k = 0; k < 8 && (!darkEnough(c) || contrast(c, W) < 4.5); k++) c = mix(c, [0, 0, 0], 0.15); return c; };
+    c1 = deepen(c1); c2 = deepen(c2);
+    var head = Math.min(contrast(c1, W), contrast(c2, W)) >= 4.5 ? W : INK;
+    return { c1: c1, c2: c2, head: head };
+  }
 
   // (rows are arrays, or {group:true,c} / {sub:true,c} objects; never read .group on an array: newer browsers have Array.prototype.group)
   function isGrp(r) { return !!r && !Array.isArray(r) && !!r.group; }
@@ -585,9 +598,7 @@
     }
     var rupee = FONT === 'Poppins';
     var T = function (s) { s = clean(s); return rupee ? s : s.replace(/₹/g, 'Rs.'); };
-    var c1 = hex(opts.accent) || [61, 107, 255], c2 = hex(opts.accent2) || [124, 77, 255];
-    if (!darkEnough(c1)) c1 = mix(c1, [0, 0, 0], 0.35);
-    if (!darkEnough(c2)) c2 = mix(c2, [0, 0, 0], 0.35);
+    var TC = themeColors(opts.accent, opts.accent2), c1 = TC.c1, c2 = TC.c2, HEAD = TC.head;
     var GAIN = [10, 159, 92], LOSS = [224, 56, 74], WARN = [232, 154, 28], INK = [33, 37, 52], MUTED = [110, 118, 135];
     var W = 210, H = 297, M = 12, y = 0, cur = null, first = true;
     var genAt = new Date(opts.now || Date.now()).toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' }) + ' IST';
@@ -596,7 +607,7 @@
       var hgt = tall ? 34 : 13, steps = 48;
       for (var i = 0; i < steps; i++) { var c = mix(c1, c2, i / (steps - 1)); pdf.setFillColor(c[0], c[1], c[2]); pdf.rect(W * i / steps, 0, W / steps + 0.4, hgt, 'F'); }
       pdf.setFillColor(255, 255, 255); pdf.setGState && pdf.setGState(new pdf.GState({ opacity: 0.12 })); pdf.circle(W - 18, tall ? 6 : 2, tall ? 26 : 12, 'F'); pdf.circle(W - 52, tall ? 36 : 16, tall ? 14 : 7, 'F'); pdf.setGState && pdf.setGState(new pdf.GState({ opacity: 1 }));
-      pdf.setTextColor(255, 255, 255);
+      pdf.setTextColor(HEAD[0], HEAD[1], HEAD[2]);
       if (tall) {
         pdf.setFont(FONT, 'bold'); pdf.setFontSize(9); pdf.text(T('DUGAR PORTFOLIO'), M, 9);
         pdf.setFontSize(17); pdf.text(T(cur.title), M, 19, { maxWidth: W - 2 * M });
@@ -779,7 +790,7 @@
   var PdfDocs = {
     catalog: catalog, familyProfile: familyProfile, personDoc: personDoc, mfDoc: mfDoc, fdDoc: fdDoc, stocksDoc: stocksDoc, otherDoc: otherDoc, sgbDoc: sgbDoc, bondDoc: bondDoc, allHoldingsDoc: allHoldingsDoc,
     docsIndex: docsIndex, reportDoc: reportDoc, excelSheets: excelSheets, REPORTS: REPORTS.map(function (r) { return { id: r[0], title: r[1], desc: r[2] }; }),
-    scopeName: scopeName, mask: mask, maskPan: maskPan, clean: clean, render: render, toBlob: toBlob, toBytes: toBytes, zip: zip, crc32: crc32
+    scopeName: scopeName, mask: mask, maskPan: maskPan, clean: clean, render: render, toBlob: toBlob, toBytes: toBytes, zip: zip, crc32: crc32, themeColors: themeColors, contrast: contrast
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = PdfDocs;
   else root.PdfDocs = PdfDocs;

@@ -1,8 +1,14 @@
-# Dugar MarketView (web app) v3.03
+# Dugar MarketView (web app) v3.10
 
 **Dugar MarketView** · Dugar Family
 
 Family portfolio tracker (stocks, MFs, FDs, PPF/EPF/NPS…). Static PWA: all data stays in the browser on the device; optional account (2.9.0) keeps an encrypted copy in the user's own Google Drive (no server).
+
+## New in 3.10
+- Everything follows the colour theme you pick. The Home banner (`.mkt-hero`) now builds its background, title, family line, status, chart and underline from the theme (`--accent`, `--accent2`, `--card`, `--text`, `--gain`, `--loss`) instead of fixed navy and gold. Text stays readable in light, dark and High Contrast themes.
+- Hero cards (`.hero`, including the person and folder summary cards, which no longer use the person colour as background), KPI tiles `.k1`–`.k4` and the SIP box use theme colours. Gain/loss green and red keep their meaning, and person colours stay on avatars and bars.
+- PDFs: `PdfDocs.themeColors(accent, accent2)` turns the active theme's accents into the header band, table header, stripes, bars and footer colours. Light accents are darkened until white header text reaches 4.5:1, and it falls back to the classic blue/purple.
+- Version jumps from 3.05 to 3.10. The update check compares each dot-separated part as a number (`verNewer`), so 3.10 counts as newer than 3.05 on installed phones (`tests/themecolors.test.js`).
 
 ## New in 3.03
 - Optional market cube portfolio face in *Settings › Behaviour*. When a person is selected, it combines all their folders and shows the total value plus today's (or last session's) gain amount and percentage. A selected folder shows that account. Off by default; respects Hide amounts.
