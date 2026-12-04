@@ -8,12 +8,12 @@
   'use strict';
   var DAYMS = 86400000;
   var MONTHS = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, sept: 8, oct: 9, nov: 10, dec: 11 };
-  var DATE_RE = /(\d{1,2})[\/\-. ](\d{1,2}|jan|feb|mar|apr|may|jun|jul|aug|sept?|oct|nov|dec)[a-z]*[\/\-., ]+(\d{4}|\d{2})\b|\b(\d{4})[\-\/.](\d{1,2})[\-\/.](\d{1,2})\b/ig;
+  var DATE_RE = /(\d{1,2})[\/\-. ](\d{1,2}|jan|feb|mar|apr|may|jun|jul|aug|sept?|oct|nov|dec)[a-z]*[\/\-., ]+(\d{4}|\d{2})\b|\b(\d{4})-(\d{2})-(\d{2})\b/ig;
   function mkDate(d, m, y) {
     y = +y; if (y < 100) y += 2000;
     var mm = isNaN(+m) ? MONTHS[String(m).toLowerCase().slice(0, 4)] : (+m - 1);
     if (mm === undefined) mm = MONTHS[String(m).toLowerCase().slice(0, 3)];
-    if (mm === undefined || mm < 0 || mm > 11 || +d < 1 || +d > 31 || y < 1990 || y > 2100) return null;
+    if (mm === undefined || mm < 0 || mm > 11 || +d < 1 || +d > 31 || y < 1990 || y > new Date().getFullYear() + 15) return null;   // 2.8.1: no FD runs 15+ years (OCR 2027 -> 2075)
     return new Date(y, mm, +d);
   }
   function allDates(s) {
@@ -46,12 +46,9 @@
   var AMT_RE = /(rs\.?|inr|₹|`)?\s*(\d{1,3}(?:,\d{2,3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)(?![\d,])/ig;
   // plausible rupee amount: >= 1,000, at most 9 digits before the decimal point (< ₹100 crore),
   // and not a bare 4-digit year 1900-2100 unless written with INR / Rs / ₹
-  // 2.8.1: a plain run of 9+ digits (CIF 217850089, account numbers) is an identifier, not an amount; 9 digits are
-  // accepted only with INR / Rs / ₹ or Indian commas (10,77,10,700).
   function plausible(numStr, cur) {
     var digits = numStr.split('.')[0].replace(/,/g, '');
     if (digits.length > 9) return NaN;
-    if (digits.length === 9 && !cur && numStr.indexOf(',') < 0) return NaN;
     var v = parseFloat(numStr.replace(/,/g, ''));
     if (!isFinite(v) || v < 1000) return NaN;
     if (!cur && /^\d{4}$/.test(numStr) && v >= 1900 && v <= 2100) return NaN;
@@ -90,231 +87,106 @@
   var PRIN_LABEL = /(principal(\s*amount)?|deposit\s*amount|amount\s*of\s*(the\s*)?deposit|deposit\s*amt|amount\s*deposited|investment\s*amount|fd\s*amount|term\s*deposit\s*amount|(?<!maturity\s{0,3})(?<!interest\s{0,3})\bamount\s*\(?(rs|inr|₹)|(?<!maturity\s{0,3})(?<!interest\s{0,3})\bamount\b(?!\s*(on|at|payable)\s*maturity))\s*(\(\s*(rs|inr|₹)\.?\s*\))?\s*[:\-|]?/i;
 
 
-  // ---- 2.8.1: OCR clean-up, tenure, and tables ----
-  // common tesseract slips on receipts: "Omonth" / "O year" (letter O for zero), "2027.08.06", "6,7 %"
-  function normalizeOcr(raw) {
-    return String(raw || '').replace(/\r/g, '')
-      .replace(/\b[Oo](?=\s*(?:months?|years?|yrs?|days?)\b)/g, '0')
-      .replace(/(\d\s*(?:months?|years?|yrs?|days?))(?=\d)/gi, '$1 ')
-      .replace(/[ \t]+/g, ' ');
+  // ---- 2.8.1: FD table read as a row of values (header row above, value row below; column layout) ----
+  // e.g. "300103030069291 | 456 days 0 month 0 year | 6.7 | 1077107 | 2025-02-05 | 2027-08-06 | 1170146"
+  // Values are taken by kind, so the column order does not matter: the two dates (earlier = value / start date,
+  // later = maturity date), the two amounts (smaller = principal, larger = maturity value), the tenure phrase,
+  // the rate (OCR often drops the decimal point: "67" -> 6.7, "675" -> 6.75) and the long account number.
+  var YMD8 = /\b((?:19|20)\d\d)(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])\b/g;
+  function tenureOf(t) {
+    var s = String(t).replace(/\b[Oo](?=\s*(months?|years?|yrs?|days?)\b)/g, '0');
+    var d = s.match(/\b(\d{1,4})\s*(?:days?|d[a-z]{1,2}ys?|dys)\b/i), m = s.match(/\b(\d{1,3})\s*(?:months?|mths?|mo[a-z]{1,3})\b/i), y = s.match(/\b(\d{1,2})\s*(?:years?|yrs?|ye[a-z]{1,2}|y[a-z]{1,3}r)\b/i);
+    if (!d && !m && !y) return null;
+    return { m: (y ? +y[1] : 0) * 12 + (m ? +m[1] : 0), d: d ? +d[1] : 0 };
   }
-  var TEN_UNIT = '(?:years?|yrs?|y|months?|mths?|mos?|m|days?|d)';
-  var TEN_RE = new RegExp('(?:\\d{1,4}\\s*' + TEN_UNIT + '\\b[\\s,&]*(?:and\\s+)?)+', 'i');
-  // "456 days 0 month 0 year", "2 Years", "24 months", "1 year 3 months 10 days", "1Y 3M" -> { m, d }
-  function parseTenure(str) {
-    var m = TEN_RE.exec(String(str || '')); if (!m) return null;
-    var re = new RegExp('(\\d{1,4})\\s*(' + TEN_UNIT + ')\\b', 'ig'), x, mo = 0, d = 0, any = false;
-    while ((x = re.exec(m[0]))) {
-      var n = +x[1], u = x[2].toLowerCase(); any = true;
-      if (/^y/.test(u)) mo += n * 12; else if (/^m/.test(u)) mo += n; else d += n;
-    }
-    if (!any || (!mo && !d)) return null;
-    return { m: mo, d: d, text: m[0].trim() };
+  function rateOf(tok) {
+    var t = String(tok).replace(/(\d)\s*[&,]\s*(\d)/, '$1.$2').replace(/[^\d.]/g, '');
+    if (!t || (t.match(/\./g) || []).length > 1) return NaN;
+    var v = +t;
+    if (/\./.test(t)) return v > 0 && v < 20 ? v : NaN;
+    if (/^\d$/.test(t)) return v >= 3 && v <= 12 ? v : NaN;
+    if (/^\d\d$/.test(t)) return v >= 30 && v <= 129 ? v / 10 : (v >= 3 && v < 20 ? v : NaN);
+    if (/^\d\d\d$/.test(t)) return v >= 300 && v <= 1299 ? v / 100 : NaN;
+    return NaN;
   }
-  // field labels used in table headers
-  var FIELD_LABELS = [
-    ['matAmt', /maturity\s*(value|amount|amt|proceeds)|amount\s*(on|at|payable\s*on)\s*maturity|maturity\s*val/i],
-    ['matDate', /maturity\s*date|date\s*of\s*maturity|due\s*date|matures?\s*on/i],
-    ['start', /value\s*date|start\s*date|open(ing)?\s*date|date\s*of\s*(deposit|issue|opening|investment)|deposit\s*date|issue\s*date|effective\s*date|from\s*date|booking\s*date/i],
-    ['principal', /principal|deposit\s*(amt|amount)|amount\s*of\s*(the\s*)?deposit|fd\s*amount|investment\s*amount|amount\s*deposited/i],
-    ['rate', /interest\s*rate|rate\s*of\s*interest|\broi\b|int\.?\s*rate|rate\s*\(?%/i],
-    ['tenure', /tenure|period|\bterm\b(?!\s*deposit)/i],
-    ['fdNo', /\b(tdr|fdr|stdr|mmdr|td|fd|receipt|certificate|deposit)\s*(a\/?c\.?\s*)?(no|number|num|#)\b|\ba\/?c\.?\s*no\b|account\s*(no|number)/i]
-  ];
-  function labelsIn(t) {
-    var out = [];
-    FIELD_LABELS.forEach(function (fl) { var re = new RegExp(fl[1].source, 'ig'), m; while ((m = re.exec(t))) { out.push({ f: fl[0], i: m.index }); if (!m[0].length) re.lastIndex++; } });
-    // "Maturity Date" also contains "date"; "Maturity Value" must not be read as "Value Date"
-    return out.sort(function (a, b) { return a.i - b.i; });
-  }
-  // typed tokens of one table row, left to right
-  var TOK_RE = new RegExp('(' + TEN_RE.source + ')|(' + DATE_RE.source + ')|((?:(?:rs\\.?|inr|₹)\\s*)?\\d[\\d,]*(?:\\.\\d{1,3})?\\s*%?)', 'ig');
-  function rowTokens(line) {
-    var out = [], m; TOK_RE.lastIndex = 0;
-    while ((m = TOK_RE.exec(line))) {
-      if (!m[0].trim()) { TOK_RE.lastIndex++; continue; }
-      var raw = m[0].trim(), tok = { raw: raw, i: m.index };
-      if (m[1]) { var tn = parseTenure(raw); if (!tn) continue; tok.type = 'tenure'; tok.v = tn; }
-      else if (m[2]) { var ds = allDates(raw); if (!ds.length) continue; tok.type = 'date'; tok.v = ds[0].d; }
-      else {
-        var cur = /^(rs|inr|₹)/i.test(raw), num = raw.replace(/^(rs\.?|inr|₹)\s*/i, '').replace(/\s*%$/, ''), digits = num.replace(/[,.]/g, '');
-        if (/^\d{1,2}(\.\d{1,3})?$/.test(num) && (/%$/.test(raw) || /\./.test(num)) && +num > 0 && +num < 20) { tok.type = 'rate'; tok.v = +num; }
-        else if (!cur && num.indexOf(',') < 0 && num.indexOf('.') < 0 && digits.length >= 9 && digits.length <= 20) { tok.type = 'id'; tok.v = num; }
-        else { var v = plausible(num, cur); if (isFinite(v)) { tok.type = 'amount'; tok.v = v; } else if (/^\d{2,3}$/.test(num)) { tok.type = 'int'; tok.v = +num; } else continue; }
-      }
-      out.push(tok);
-    }
+  function parseTableRow(line) {
+    var s = String(line || ''), out = { score: 0 };
+    var ten = tenureOf(s);
+    if (ten && (ten.m || ten.d)) { out.tenure = ten; out.score += 2; }
+    var ds = [], m;
+    DATE_RE.lastIndex = 0;
+    while ((m = DATE_RE.exec(s))) { var d = m[4] ? mkDate(m[6], m[5], m[4]) : mkDate(m[1], m[2], m[3]); if (d) ds.push(d); }
+    var t = s.replace(DATE_RE, blank); DATE_RE.lastIndex = 0;
+    YMD8.lastIndex = 0;
+    while ((m = YMD8.exec(t))) { var d8 = mkDate(m[3], m[2], m[1]); if (d8) ds.push(d8); }
+    t = t.replace(YMD8, blank);
+    if (ds.length >= 2) out.score += 2;
+    var maxY = new Date().getFullYear() + 15;
+    ds = ds.filter(function (d) { return d.getFullYear() <= maxY; });
+    ds.sort(function (a, b) { return a - b; });
+    if (ds.length) { out.startDate = ds[0]; if (ds.length > 1) out.maturityDate = ds[ds.length - 1]; }
+    // account number: 10-18 digits, OCR may put a space inside ("300 103030069291")
+    t = t.replace(/\b[A-Za-z]{1,3}\d{6,}[A-Za-z!]?\b|\b\d{6,}[A-Za-z!]+\b/g, blank);  // account numbers OCR'd with letters (BOO1030..., ...929!)
+    var ac = t.match(/\b\d[\d ]{8,20}\d\b/g) || [];
+    ac.forEach(function (a) { var dg = a.replace(/ /g, ''); if (dg.length >= 10 && dg.length <= 18 && !out.acct) out.acct = dg; });
+    t = t.replace(/\b\d[\d ]{8,20}\d\b/g, function (a) { return a.replace(/ /g, '').length >= 10 ? blank(a) : a; });
+    t = t.replace(/\b\d{1,4}\s*(?:days?|d[a-z]{1,2}ys?|dys|months?|mths?|mo[a-z]{1,3}|years?|yrs?|ye[a-z]{1,2}|y[a-z]{1,3}r)\b/ig, blank).replace(/\b[Oo]\s*(?=\s)/g, ' ');
+    var cells = t.split(/\s*[|\[\]]\s*|\s{2,}|\s+(?=\d)/), amts = [], rate = NaN;
+    cells.forEach(function (c) {
+      c = c.trim(); if (!c) return;
+      var mm = c.match(/(?:rs\.?|inr|₹)?\s*(\d{1,3}(?:,\d{2,3})+(?:\.\d{1,2})?|\d{4,9}(?:\.\d{1,2})?)\b/i);
+      if (mm) { var v = plausible(mm[1], ''); if (isFinite(v)) { amts.push(v); return; } }
+      if (!isFinite(rate) && /^[\d.&,%a-z ]{1,7}$/i.test(c) && /\d/.test(c)) { var rv = rateOf(c.replace(/%.*$/, '').replace(/p\.?a\.?/i, '').replace(/^[a-z]+/i, '')); if (isFinite(rv)) rate = rv; }
+    });
+    if (amts.length >= 2 && Math.max.apply(null, amts) / Math.min.apply(null, amts) > 3) amts = [];   // not a principal / maturity pair
+    if (amts.length >= 2) { out.principal = Math.min.apply(null, amts); out.maturityAmount = Math.max.apply(null, amts); out.score += 2; }
+    else if (amts.length === 1) { out.amount = amts[0]; out.score += 1; }
+    if (isFinite(rate)) { out.rate = rate; out.score += 1; }
+    if (out.acct) out.score += 0.5;
     return out;
   }
-  // a row of table values: >= 3 typed values of >= 2 kinds, and (almost) no words left besides units / currency
-  function isValueRow(line, toks) {
-    toks = toks || rowTokens(line);
-    var typed = toks.filter(function (t) { return t.type !== 'int'; });
-    if (typed.length < 3) return false;
-    var kinds = {}; typed.forEach(function (t) { kinds[t.type] = 1; });
-    if (Object.keys(kinds).length < 2 || !(kinds.date || kinds.amount)) return false;
-    var rest = line; toks.slice().reverse().forEach(function (t) { rest = rest.slice(0, t.i) + ' ' + rest.slice(t.i + t.raw.length); });
-    rest = rest.replace(/\b(rs|inr|p\.?a|days?|months?|years?)\b/ig, ' ').replace(/[^A-Za-z]/g, '');
-    return rest.length <= 4;
-  }
-  /* Map one row of values to fields. labels: [{f, i}] from the header (order of appearance) or, with word
-   * positions, cellLabels[k] = field of the column above token k. Type decides first (dates, amounts, rate, tenure,
-   * id); the header breaks ties (one amount / one date) and orders columns of the same type. */
-  function mapRow(toks, labels, cellLabels) {
-    var out = {}, has = {}; (labels || []).forEach(function (l) { has[l.f] = (has[l.f] || 0) + 1; });
-    var colOf = function (k) { return cellLabels && cellLabels[k]; };
-    var dates = [], amts = [];
-    toks.forEach(function (t, k) {
-      var c = colOf(k);
-      if (t.type === 'date') { if (c === 'start' || c === 'matDate') out[c === 'start' ? 'startDate' : 'maturityDate'] = t.v; else dates.push(t.v); }
-      else if (t.type === 'amount') { if (c === 'principal' || c === 'matAmt') out[c === 'principal' ? 'principal' : 'maturityAmount'] = t.v; else amts.push(t.v); }
-      else if (t.type === 'rate' && !out.rate) out.rate = t.v;
-      else if (t.type === 'tenure' && !out.tenure) out.tenure = t.v;
-      else if (t.type === 'id' && !out.fdNo) out.fdNo = t.v;
-      else if (t.type === 'int' && (c === 'rate' || (has.rate && !out.rate && toks.length >= 5)) && t.v >= 20 && t.v < 200 && !toks.some(function (o) { return o.type === 'rate'; })) { out.rate = t.v >= 100 ? t.v / 100 : t.v / 10; out.rateGuessed = true; } // "67" = 6.7 (point lost)
-      else if (t.type === 'int' && out.rateInt === undefined && t.v >= 20 && t.v < 200) out.rateInt = t.v; // checked against the amounts later
+  function bestTableRow(s) {
+    var best = null;
+    String(s).split('\n').forEach(function (l) {
+      if (/(terms|conditions|deposit\s*will|interest\s*on\s*the|correspondence)/i.test(l)) return;
+      var r = parseTableRow(l.replace(/^\s*fd\s*table\s*row\s*:/i, ''));
+      if (/^\s*fd\s*table\s*row\s*:/i.test(l)) r.score += 0.5;
+      if (r.score >= 3 && (!best || r.score > best.score)) best = r;
     });
-    dates.sort(function (a, b) { return a - b; });
-    if (dates.length >= 2) { if (!out.startDate) out.startDate = dates[0]; if (!out.maturityDate) out.maturityDate = dates[dates.length - 1]; }
-    else if (dates.length === 1) {
-      if (out.startDate && !out.maturityDate && dates[0] > out.startDate) out.maturityDate = dates[0];
-      else if (out.maturityDate && !out.startDate && dates[0] < out.maturityDate) out.startDate = dates[0];
-      else if (has.matDate && !has.start) out.maturityDate = dates[0]; else if (has.start && !has.matDate) out.startDate = dates[0];
-    }
-    if (amts.length >= 2) {
-      var a = amts.slice().sort(function (x, y) { return x - y; }), mx = a[a.length - 1], pr = a[0];
-      if (a.length >= 3 && Math.abs(a[a.length - 2] + a[0] - mx) <= mx * 0.01) pr = a[a.length - 2]; // principal + interest = maturity
-      if (!out.principal) out.principal = pr; if (!out.maturityAmount && mx > pr) out.maturityAmount = mx;
-    } else if (amts.length === 1) {
-      var v1 = amts[0];
-      if (out.principal && !out.maturityAmount && v1 > out.principal) out.maturityAmount = v1;
-      else if (out.maturityAmount && !out.principal && v1 < out.maturityAmount) out.principal = v1;
-      else if (has.matAmt && !has.principal) out.maturityAmount = v1; else if (has.principal && !has.matAmt) out.principal = v1;
-    }
-    return out;
+    return best;
   }
-  function fmtIso(d) { return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2); }
-  // one mapped row -> canonical "Label : value" lines that the label-on-the-same-line rules below read
-  function canonLines(o) {
-    var L = [];
-    if (o.principal) L.push('Principal Amount : ' + o.principal);
-    if (o.maturityAmount) L.push('Maturity Amount : ' + o.maturityAmount);
-    if (o.rate) L.push('Interest Rate : ' + o.rate + ' %');
-    if (o.startDate) L.push('Start Date : ' + fmtIso(o.startDate));
-    if (o.maturityDate) L.push('Maturity Date : ' + fmtIso(o.maturityDate));
-    if (o.tenure) L.push('Tenure : ' + o.tenure.text);
-    return L;
-  }
-  // tables in plain OCR / PDF text: a header line (or two, when labels wrap: "Principal" / "Amt") with field labels,
-  // then a row of values. Header OCR is often garbled, so the row also counts on its own when its values are typed.
-  function tablesFromText(s) {
-    var lines = String(s).split('\n'), res = [];
-    for (var i = 0; i < lines.length; i++) {
-      var toks = rowTokens(lines[i]); if (!isValueRow(lines[i], toks)) continue;
-      var hdr = '', k = i - 1, n = 0;
-      while (k >= 0 && n < 3) { if (lines[k].trim()) { if (isValueRow(lines[k])) break; hdr = lines[k] + '\n' + hdr; n++; } k--; }
-      var o = mapRow(toks, labelsIn(hdr));
-      o.line = lines[i].trim(); res.push(o);
-    }
-    return res;
-  }
-  /* Word boxes from tesseract (data.words, or blocks > paragraphs > lines > words): [{text, x0, y0, x1, y1}].
-   * Rebuilds rows by position (psm 11 returns each cell on its own line) and maps value cells to the header words
-   * standing above them, so "Principal" / "Amt" split over two lines still names its column. */
-  function wordsToRows(words) {
-    var ws = (words || []).filter(function (w) { return w && w.text && String(w.text).trim() && isFinite(w.x0) && isFinite(w.y1); })
-      .map(function (w) { return { t: String(w.text).trim(), x0: w.x0, x1: w.x1, y0: w.y0, y1: w.y1, cy: (w.y0 + w.y1) / 2, h: Math.max(1, w.y1 - w.y0) }; })
-      .sort(function (a, b) { return a.cy - b.cy; });
-    var rows = [];
-    ws.forEach(function (w) {
-      var r = rows.length && rows[rows.length - 1];
-      if (r && Math.abs(w.cy - r.cy) <= Math.max(r.h, w.h) * 0.55) { r.ws.push(w); r.cy = (r.cy * (r.ws.length - 1) + w.cy) / r.ws.length; r.h = Math.max(r.h, w.h); }
-      else rows.push({ ws: [w], cy: w.cy, h: w.h });
-    });
-    rows.forEach(function (r) {
-      r.ws.sort(function (a, b) { return a.x0 - b.x0; });
-      var cells = [], gap = r.h * 1.2;
-      r.ws.forEach(function (w) { if (/^[|\[\]_—-]+$/.test(w.t)) return; var c = cells[cells.length - 1]; if (c && w.x0 - c.x1 <= gap) { c.t += ' ' + w.t; c.x1 = w.x1; } else cells.push({ t: w.t, x0: w.x0, x1: w.x1 }); });
-      r.cells = cells; r.text = cells.map(function (c) { return c.t; }).join(' | ');
-    });
-    return rows;
-  }
-  function tablesFromWords(words) {
-    var rows = wordsToRows(words), res = [];
-    rows.forEach(function (r, i) {
-      var toks = rowTokens(r.text); if (!isValueRow(r.text, toks)) return;
-      var hdrRows = [];
-      for (var k = i - 1; k >= 0 && hdrRows.length < 3; k--) { if (r.cy - rows[k].cy > r.h * 6) break; if (isValueRow(rows[k].text)) break; hdrRows.unshift(rows[k]); }
-      // column of each token = the cell it sits in; column bounds = midpoints between neighbouring cells
-      var cells = r.cells, bounds = cells.map(function (c, j) { return [j ? (cells[j - 1].x1 + c.x0) / 2 : -1e9, j < cells.length - 1 ? (c.x1 + cells[j + 1].x0) / 2 : 1e9]; });
-      var cellLabel = cells.map(function (c, j) {
-        var t = hdrRows.map(function (hr) { return hr.ws.filter(function (w) { var cx = (w.x0 + w.x1) / 2; return cx >= bounds[j][0] && cx < bounds[j][1]; }).map(function (w) { return w.t; }).join(' '); }).join(' ');
-        var l = labelsIn(t); return l.length ? l[0].f : '';
-      });
-      var pos = 0, starts = cells.map(function (c) { var at = r.text.indexOf(c.t, pos); pos = at + c.t.length; return at; });
-      var tokCol = toks.map(function (t) { var j = 0; for (var q = 0; q < starts.length; q++) if (starts[q] <= t.i) j = q; return cellLabel[j]; });
-      var o = mapRow(toks, labelsIn(hdrRows.map(function (h) { return h.text; }).join('\n')), tokCol);
-      o.line = r.text; res.push(o);
-    });
-    return { rows: rows, tables: res };
-  }
-  // tesseract.js result -> flat word list (v4/v5 data.words, or v5/v6 blocks)
-  function wordsOf(data) {
-    if (!data) return [];
-    var src = data.words;
-    if (!src || !src.length) { src = []; (data.blocks || []).forEach(function (b) { (b.paragraphs || []).forEach(function (p) { (p.lines || []).forEach(function (l) { (l.words || []).forEach(function (w) { src.push(w); }); }); }); }); }
-    return src.map(function (w) { var b = w.bbox || w; return { text: w.text, x0: b.x0, y0: b.y0, x1: b.x1, y1: b.y1, conf: w.confidence }; });
-  }
-  // advice / print date ("Date: 2026-11-30") is never the deposit date
-  var DOC_DATE_RE = /(^|\n)[ \t]*(date|dated|print(ed)?\s*(on|date)|generated\s*on|advice\s*date|report\s*date|as\s*on)\s*[:\-]?\s*$/i;
-  // fields a scan pass found (to pick the best OCR pass)
-  var CORE = ['principal', 'maturityAmount', 'rate', 'startDate', 'maturityDate', 'tenureMonths', 'fdNo'];
-  function countFields(r) { return r ? CORE.filter(function (k) { return k === 'principal' ? (r.principal > 0 && !r.principalDerived) : (k === 'tenureMonths' ? r.tenureMonths !== undefined : !!r[k]); }).length : 0; }
-  // several OCR passes -> one result: start from the pass with the most fields, fill the gaps from the others
-  // (a value two passes agree on beats a single pass)
-  function mergeResults(list) {
-    list = (list || []).filter(Boolean); if (!list.length) return {};
-    var best = list.slice().sort(function (a, b) { return countFields(b) - countFields(a); })[0], out = {};
-    Object.keys(best).forEach(function (k) { out[k] = best[k]; });
-    var keys = ['bank', 'principal', 'maturityAmount', 'rate', 'startDate', 'maturityDate', 'tenureMonths', 'tenureDays', 'fdNo', 'holder', 'nominee', 'compounding', 'tenurePrinted'];
-    keys.forEach(function (k) {
-      var vals = list.map(function (r) { return k === 'principal' && r.principalDerived ? undefined : r[k]; }).filter(function (v) { return v !== undefined && v !== null && v !== '' && !(typeof v === 'number' && isNaN(v)); });
-      if (!vals.length) return;
-      var key = function (v) { return v instanceof Date ? +v : String(v); }, cnt = {};
-      vals.forEach(function (v) { cnt[key(v)] = (cnt[key(v)] || 0) + 1; });
-      var top = vals.slice().sort(function (a, b) { return cnt[key(b)] - cnt[key(a)]; })[0];
-      var cur = out[k], curOk = cur !== undefined && cur !== null && cur !== '' && !(typeof cur === 'number' && isNaN(cur)) && !(k === 'principal' && out.principalDerived);
-      if (!curOk || (cnt[key(top)] >= 2 && cnt[key(cur)] < cnt[key(top)])) { out[k] = top; if (k === 'principal') delete out.principalDerived; }
-    });
-    out.passes = list.length;
-    return out;
+  function holderOf(s) {
+    var re = /(name\s*of\s*(?:the\s*)?(?:depositor|holder|customer|applicant|investor)s?|depositor'?s?\s*name|customer\s*name\s*(?:\/\s*s|\(s\)|s)?|account\s*holder(?:'?s)?(?:\s*name)?|first\s*holder|(?<!(?:branch|nominee|bank|father'?s?|mother'?s?|spouse|scheme|product)\s{0,3})\bname)\b[ \t]*[:\-]?[ \t]*(?:\d\s*[).]\s*)?[\/|]?[ \t]*([A-Za-z][A-Za-z .!]{2,45})/i;
+    var m = re.exec(s);
+    // label column read apart from the values (Union Bank 'FIXED DEPOSIT DETAILS'): first ': NAME ... Mobile No' line
+    if (!m) { var c = /^[ \t]*[:;][ \t]*([A-Z][A-Z .]{3,45}?)[ \t]+(?:mobile|nominee|customer|cif|branch)\b/im.exec(s); if (c) m = [c[0], '', c[1]]; }
+    if (!m) return '';
+    var n = m[2].replace(/\s+\d\s*\).*$/, '').replace(/\s{2,}.*$/, '').replace(/\b(mode|cif|scheme|mobile|address|nominee|branch|joint|relation|pan|date|dob|age|customer|id|no)\b.*$/i, '').replace(/!/g, 'I').trim();
+    return n.split(' ').length >= 2 || n.length >= 4 ? n : '';
   }
 
-  /* parseFdText(text, opts) - opts.words: tesseract word boxes (see wordsOf) for position-based table reading.
-   * Tables (header row of labels, values in the row below) are turned into canonical "Label : value" lines first,
-   * then the label-on-the-same-line rules read everything. */
-  function parseFdText(raw, opts) {
-    opts = opts || {};
-    var s0 = normalizeOcr(raw);
-    var tabs = tablesFromText(s0);
-    if (opts.words && opts.words.length) { var tw = tablesFromWords(opts.words); tabs = tw.tables.concat(tabs); }
-    var tab = {};
-    tabs.forEach(function (o) { Object.keys(o).forEach(function (k) { if (tab[k] === undefined) tab[k] = o[k]; }); });
-    var pre = canonLines(tab);
-    var s = (pre.length ? pre.join('\n') + '\n' : '') + s0;
+  function parseFdText(raw) {
+    var s = String(raw || '').replace(/\r/g, '').replace(/[ \t]+/g, ' ');
     var flat = s.replace(/\n/g, ' ');
-    var r = { raw: s0 };
-    if (tabs.length) r.table = tabs.map(function (o) { return o.line; });
+    var r = { raw: s };
     for (var i = 0; i < BANKS.length; i++) { var b = BANKS[i]; var re = new RegExp('\\b' + b.replace(/[.*+?^${}()|[\]\\&]/g, function (c) { return c === '&' ? '(?:&|and)' : '\\' + c; }) + '\\b', 'i'); if (re.test(flat)) { r.bank = b === 'SBI' ? 'State Bank of India' : (b === 'PNB' ? 'Punjab National Bank' : b); break; } }
     if (!r.bank) { var AL = [[/\bunion\s*bank\b|\bubin0?\d|\bvyom\b|\bdric[\s-]*dep/i, 'Union Bank of India'], [/\bsbin0?\d|\bstate\s*bank\b/i, 'State Bank of India'], [/\bbarb0?\d|\bbob\b/i, 'Bank of Baroda'], [/\bhdfc0?\d/i, 'HDFC Bank'], [/\bicic0?\d/i, 'ICICI Bank'], [/\bpunb0?\d/i, 'Punjab National Bank'], [/\bcnrb0?\d/i, 'Canara Bank'], [/\bkkbk0?\d/i, 'Kotak Mahindra Bank'], [/\butib0?\d/i, 'Axis Bank']];
       for (var ai = 0; ai < AL.length; ai++) if (AL[ai][0].test(flat)) { r.bank = AL[ai][1]; break; }
       if (!r.bank) { var gb = flat.match(/\b([A-Z][A-Za-z]{2,20}(?:\s+[A-Z][A-Za-z]{1,20}){0,2}\s+Bank(?:\s+of\s+[A-Z][a-z]+)?)\b/); if (gb && !/^(the|your|our|nominee|branch)\b/i.test(gb[1])) r.bank = gb[1]; } }
     r.maturityAmount = findAmount(s, MAT_LABEL);
     // table read column by column (labels first, values later): the only amount written with INR / Rs / ₹
-    if (!(r.maturityAmount > 0) && MAT_LABEL.test(flat)) {
+    // 2.19.16: OCR slips around the currency ('1NR', 'INR1085320.00', '1085320,00')
+    var fx = flat.replace(/\b[1lI|]NR\b/g, 'INR').replace(/\b(INR|Rs\.?|₹)\s*(?=\d)/gi, '$1 ').replace(/(INR |Rs\.? |₹ )(\d{4,}),(\d{2})(?!\d)/gi, '$1$2.$3');
+    if (!(r.maturityAmount > 0) && (MAT_LABEL.test(flat) || (/fixed\s*deposit\s*details|maturity|dric[\s-]*dep|reinvest/i.test(flat) && !PRIN_LABEL.test(flat)))) {
+      flat = fx;
       var cur = amountsIn(maskNonAmounts(flat)).filter(function (a) { return a.cur; });
       var distinct = cur.map(function (a) { return a.v; }).filter(function (v, k, arr) { return arr.indexOf(v) === k; });
       if (distinct.length === 1) r.maturityAmount = distinct[0];
+      // currency word lost: the one amount written with paise (1085320.00); phone / account numbers have none
+      if (!(r.maturityAmount > 0)) {
+        var pz = (flat.match(/(?<![\d.,])\d{1,3}(?:,\d{2,3})*\.\d{2}(?![\d.])|(?<![\d.,])\d{4,9}\.\d{2}(?![\d.])/g) || []).map(function (x) { return parseFloat(x.replace(/,/g, '')); }).filter(function (v, k, arr) { return v >= 1000 && arr.indexOf(v) === k; });
+        if (pz.length === 1) r.maturityAmount = pz[0];
+      }
     }
     // principal: same rules, with the maturity / interest amounts taken out first
     var noMat = s.replace(new RegExp(MAT_LABEL.source + '[^\\n\\d]{0,25}(rs\\.?|inr|₹)?\\s*[\\d,]+(\\.\\d+)?', 'ig'), function (m) { return blank(m); })
@@ -326,15 +198,14 @@
     else { var pm = flat.match(/(\d{1,2}\.\d{1,3})\s*%/); if (pm && +pm[1] < 20) r.rate = +pm[1]; }
     r.startDate = dateAfter(flat, /(date\s*of\s*(deposit|issue|opening|investment)|deposit\s*date|start\s*date|value\s*date|opening\s*date|issue\s*date|booking\s*date|effective\s*date|period\s*from|\bfrom\b)/i);
     r.maturityDate = dateAfter(flat, /(maturity\s*date|date\s*of\s*maturity|due\s*date|matur(es|ing|ity)\s*on|period\s*to|\bto\b)/i);
-    // unlabelled dates: leave out the advice / print date ("Date: 2026-11-30")
-    var ds = allDates(s).filter(function (x) { return !DOC_DATE_RE.test(s.slice(Math.max(0, x.i - 40), x.i)); }).map(function (x) { return x.d; }).sort(function (a, b) { return a - b; });
+    // 2.8.1: the letter's own date ("Date: 2026-11-30" at the top of an advice) is neither start nor maturity
+    var letter = {}; s.split('\n').forEach(function (l) { if (/^\W{0,3}d[ao]te\s*[:\-.]\s*\S+\s*([-–]|$|\s{2,})/i.test(l)) allDates(l).forEach(function (x) { letter[+x.d] = 1; }); });
+    var ds = allDates(flat).map(function (x) { return x.d; }).filter(function (d) { return !letter[+d]; }).sort(function (a, b) { return a - b; });
     if (!r.startDate && ds.length >= 2) r.startDate = ds[0];
     if (!r.maturityDate && ds.length >= 2) r.maturityDate = ds[ds.length - 1];
     if (r.startDate && r.maturityDate && r.maturityDate <= r.startDate) { if (ds.length >= 2) { r.startDate = ds[0]; r.maturityDate = ds[ds.length - 1]; } }
-    var tre = /(period|tenure|\bterm\b(?!\s*deposit)|duration)\s*(\(\s*\w+\s*\))?\s*[:\-|]?\s*/ig, tmm, tp = tab.tenure || null;
-    while (!tp && (tmm = tre.exec(flat))) { var tt = flat.slice(tmm.index + tmm[0].length, tmm.index + tmm[0].length + 40); var pt = /^\d/.test(tt) ? parseTenure(tt) : null; if (pt && pt.text && tt.indexOf(pt.text) === 0) tp = pt; }
-    if (tp) { r.tenureMonths = tp.m; r.tenureDays = tp.d; r.tenurePrinted = tp.text; }
-    if (tab.fdNo && !/(fdr?|deposit|account|a\/c|receipt|certificate|tdr?)\s*(no|number|num|#)\.?\s*[:\-]?\s*[A-Z0-9]{5}/i.test(s0)) s += '\nFD No : ' + tab.fdNo, flat = s.replace(/\n/g, ' ');
+    var tm = flat.match(/(?:period|tenure|term)\s*[:\-|]?\s*(?:(\d{1,3})\s*(?:years?|yrs?|y)\b)?\s*(?:(\d{1,3})\s*(?:months?|mths?|m)\b)?\s*(?:(\d{1,4})\s*(?:days?|d)\b)?/i);
+    if (tm && (tm[1] || tm[2] || tm[3])) { r.tenureMonths = (+tm[1] || 0) * 12 + (+tm[2] || 0); r.tenureDays = +tm[3] || 0; }
     var fm = flat.match(/(fdr?|deposit|term\s*deposit|account|a\/c|receipt|certificate|td)\s*(no|number|num|#)\.?\s*[:\-]?\s*([A-Z0-9][A-Z0-9\-\/]{4,24})/i);
     if (fm) r.fdNo = fm[3];
     if (/monthly\s*(compound|interest\s*compound)/i.test(flat)) r.compounding = 'monthly';
@@ -344,31 +215,53 @@
     else if (/quarter/i.test(flat)) r.compounding = 'quarterly';
     var nre = /nominee(?:'?s)?[ \t]*(?:name)?[ \t]*[:\-]?[ \t]*([A-Za-z][A-Za-z .]{2,40}?)(?=\s+(?:branch|type|mobile|relation|address|email|city|pin|fd|account|a\/c|date|dob|age|share)\b|\s*[:|]|[ \t]*\n|$)/ig, nmm;
     while ((nmm = nre.exec(s))) { if (!/^(name|details|not|nil|none|na|n a)\b/i.test(nmm[1].trim())) { r.nominee = nmm[1].trim().replace(/\s{2,}/g, ' ').replace(/\b([a-z])([a-z]*)/gi, function (_, f, rest) { return f.toUpperCase() + rest.toLowerCase(); }); break; } }
-    // "A. Customer Name/s 1) INDRA DEVI DUGAR 2) Mode of Operation" (Union Bank advice)
-    var cn = s.match(/customer\s*name\s*(?:\/\s*s|\(s\)|s)?\s*[:\-]?\s*(?:\d\s*\)\s*)?([A-Z][A-Za-z.]*(?: [A-Z][A-Za-z.]*){0,4}?)(?=\s{2,}|\s*\d\s*\)|\s*\n|\s+(?:mode|cif|joint|scheme|address|nominee|mobile|pan)\b|$)/i);
-    var nm = cn ? [cn[0], '', '', '', cn[1]] : s.match(/(name\s*of\s*(the\s*)?(depositor|holder|customer|applicant|investor)s?|depositor\s*name|customer\s*name|account\s*holder|first\s*holder|name)\s*[:\-]?\s*([A-Za-z][A-Za-z .]{2,40})/i);
-    if (nm) r.holder = nm[4].trim().replace(/\s{2,}/g, ' ');
+    var hn = holderOf(s.replace(/nominee(?:'?s)?[ \t]*name/ig, 'nominee'));
+    if (hn) r.holder = hn.replace(/\s{2,}/g, ' ');
     // tenure from dates; maturity date from start + tenure when only those are printed
-    if (r.startDate && r.maturityDate) {
-      var t = tenureBetween(r.startDate, r.maturityDate), pr0 = tp;
-      if (pr0) { var dd = Math.round((r.maturityDate - r.startDate) / DAYMS), pd = Math.round(pr0.m * 30.44 + pr0.d);
-        if (Math.abs(dd - pd) > Math.max(7, pd * 0.05)) (r.warnings = r.warnings || []).push('Tenure printed on the receipt (' + pr0.text + ') does not match its dates (' + t.m + ' months ' + t.d + ' days). The dates are used; please check them.'); }
-      r.tenureMonths = t.m; r.tenureDays = t.d;
-    }
+    if (r.startDate && r.maturityDate) { var t = tenureBetween(r.startDate, r.maturityDate); r.tenureMonths = t.m; r.tenureDays = t.d; }
     else if (r.startDate && !r.maturityDate && (r.tenureMonths || r.tenureDays)) r.maturityDate = new Date(r.startDate.getFullYear(), r.startDate.getMonth() + (r.tenureMonths || 0), r.startDate.getDate() + (r.tenureDays || 0));
+    // 2.8.1: values from the FD table row win over label search (the labels sit in a header row above them)
+    var tr = bestTableRow(s);
+    if (tr) {
+      r.tableRow = true;
+      if (tr.startDate && tr.maturityDate) { r.startDate = tr.startDate; r.maturityDate = tr.maturityDate; }
+      if (tr.principal > 0) { r.principal = tr.principal; r.maturityAmount = tr.maturityAmount; }
+      else if (tr.amount > 0 && !(r.maturityAmount > 0)) r.maturityAmount = tr.amount;
+      if (tr.rate > 0) r.rate = tr.rate;
+      if (tr.tenure) r.tenurePrinted = tr.tenure;
+      if (!r.fdNo && tr.acct) r.fdNo = tr.acct;
+    } else if (tm && (tm[1] || tm[2] || tm[3])) r.tenurePrinted = { m: r.tenureMonths, d: r.tenureDays };
+    // printed tenure vs dates: on a renewal advice the "value date" is the first deposit date and the dates span
+    // several terms. The current term then starts at maturity date - tenure.
+    if (r.tenurePrinted && r.startDate && r.maturityDate) {
+      var tp = r.tenurePrinted, back = new Date(r.maturityDate.getFullYear(), r.maturityDate.getMonth() - tp.m, r.maturityDate.getDate() - tp.d);
+      var fwd = new Date(r.startDate.getFullYear(), r.startDate.getMonth() + tp.m, r.startDate.getDate() + tp.d);
+      if (Math.abs(fwd - r.maturityDate) <= 3 * DAYMS) { r.tenureMonths = tp.m; r.tenureDays = tp.d; }
+      else if (back > r.startDate) { r.firstValueDate = r.startDate; r.startDate = back; r.tenureMonths = tp.m; r.tenureDays = tp.d; r.renewal = true; }
+      else { var t2 = tenureBetween(r.startDate, r.maturityDate); r.tenureMonths = t2.m; r.tenureDays = t2.d; }
+    } else if (tr && r.startDate && r.maturityDate) { var t3 = tenureBetween(r.startDate, r.maturityDate); r.tenureMonths = t3.m; r.tenureDays = t3.d; }
+    if (/\bfr[eo]sh\s*renewa?l\b|\brenewal\s*(advice|receipt|confirmation|copy)\b|\brenewed\s*(on|deposit|fd)\b|^\s*renewal\s*$/im.test(s)) r.renewal = true;
+    var mi = s.match(/maturity\s*instructions?[ \t]*[:\-]?[ \t]*([A-Za-z][A-Za-z &\/]{2,40})/i);
+    if (mi) { if (/auto|renew|reinvest/i.test(mi[1])) r.maturityInstr = 'renew'; else if (/pay|credit|clos|transfer|withdraw|s\.?b\.?\s*a\/?c/i.test(mi[1])) r.maturityInstr = 'withdraw'; }
+    // 2.8.3: other wordings: "Auto Renewal : Yes / No", "On maturity : Renew principal and interest / Credit to SB a/c", "Mode of renewal: Auto"
+    if (!r.maturityInstr) {
+      var ar = s.match(/auto[ \t-]*renew(?:al)?(?:[ \t]*(?:flag|option|facility|opted))?[ \t]*[:\-][ \t]*(yes|y|no|n|enabled|disabled|opted|not\s*opted)\b/i);
+      if (ar) r.maturityInstr = /^(yes|y|enabled|opted)$/i.test(ar[1]) ? 'renew' : 'withdraw';
+      var om = !ar && s.match(/(?:on|at|upon)[ \t]*maturity[ \t]*[:\-][ \t]*([A-Za-z][A-Za-z &\/]{2,40})/i);
+      if (om) { if (/auto|renew|reinvest/i.test(om[1])) r.maturityInstr = 'renew'; else if (/pay|credit|clos|transfer|withdraw/i.test(om[1])) r.maturityInstr = 'withdraw'; }
+      var mr = !r.maturityInstr && s.match(/mode[ \t]*of[ \t]*renewal[ \t]*[:\-][ \t]*(auto)/i); if (mr) r.maturityInstr = 'renew';
+    }
+    var cif = s.replace(/\n/g, ' ').match(/\bcif\s*(?:number|no|id)?\.?[^\d]{0,90}?(\d{8,11})\b/i); if (cif) r.cif = cif[1];
+    var pay = s.replace(/\n/g, ' ').match(/proceeds\s*to\s*(?:the\s*)?(?:account|a\/c)\s*(?:no|number)?\.?\s*[:\-]?[^\d]{0,30}(?:\d{1,2}\.\d{1,2}\s*&?\s*)?(\d[\d ]{9,20}\d)/i); if (pay) r.payoutAccount = pay[1].replace(/ /g, '');
     var cmp = r.compounding || 'quarterly';
     // a "maturity amount" smaller than the principal is a misread: drop it
     if (r.principal > 0 && r.maturityAmount > 0 && r.maturityAmount < r.principal) delete r.maturityAmount;
-    // a rate whose decimal point OCR lost ("67" in the rate column): accept 6.7 only when the amounts confirm it
-    // over the printed tenure or the dates
-    if (!r.rate && tab.rateInt && r.principal > 0 && r.maturityAmount > r.principal) {
-      var cands = [tab.rateInt / 10, tab.rateInt / 100].filter(function (c) { return c >= 2 && c <= 15; }), yrsL = [];
-      if (tp) yrsL.push((tp.m * 30.4375 + tp.d) / 365);
-      if (r.startDate && r.maturityDate) yrsL.push((r.maturityDate - r.startDate) / (365 * DAYMS));
-      cands.forEach(function (c) { yrsL.forEach(function (y) { if (!r.rate && y > 0 && Math.abs(solveRate(r.principal, r.maturityAmount, y, cmp) - c) <= 0.25) { r.rate = c; r.rateGuessed = true; } }); });
-    }
+    if (r.principal > 0 && r.maturityAmount > 0 && r.maturityAmount / r.principal > 3) delete r.principal;   // 2.8.1: a stray number, not the principal
     // rate from amounts when the receipt did not show it
     if (!r.rate && r.principal > 0 && r.maturityAmount > r.principal && r.startDate && r.maturityDate) r.rate = solveRate(r.principal, r.maturityAmount, (r.maturityDate - r.startDate) / (365 * DAYMS), cmp);
+    // 2.19.17: banks quote rates in steps of 0.05 – a solved 6.69 is the printed 6.7 (day-count rounding)
+    if (r.rate > 0 && r.principal > 0 && r.maturityAmount > 0) { var r5 = Math.round(r.rate * 20) / 20; if (Math.abs(r5 - r.rate) <= 0.025) r.rate = +r5.toFixed(2); }
+    if (r.rate > 20) delete r.rate;
     // principal missing on the receipt: work it out from maturity amount + rate + tenure (bank style: full periods compounded,
     // leftover days simple). Editable in the form.
     if (!(r.principal > 0) && r.maturityAmount > 0 && r.rate > 0) {
@@ -404,7 +297,7 @@
     return P * Math.pow(1 + r / n, n * yrs);
   }
 
-  var FdParse = { parseFdText: parseFdText, parseTenure: parseTenure, tablesFromText: tablesFromText, tablesFromWords: tablesFromWords, wordsToRows: wordsToRows, wordsOf: wordsOf, mergeResults: mergeResults, countFields: countFields, normalizeOcr: normalizeOcr, rowTokens: rowTokens, findAmount: findAmount, maskNonAmounts: maskNonAmounts, allDates: allDates, tenureBetween: tenureBetween, solveRate: solveRate, amountAt: amountAt, BANKS: BANKS };
+  var FdParse = { parseFdText: parseFdText, parseTableRow: parseTableRow, bestTableRow: bestTableRow, holderOf: holderOf, rateOf: rateOf, findAmount: findAmount, maskNonAmounts: maskNonAmounts, allDates: allDates, tenureBetween: tenureBetween, solveRate: solveRate, amountAt: amountAt, BANKS: BANKS };
   if (typeof module !== 'undefined' && module.exports) module.exports = FdParse;
   else root.FdParse = FdParse;
 })(typeof window !== 'undefined' ? window : this);

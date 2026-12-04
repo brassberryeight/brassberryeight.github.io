@@ -3,6 +3,17 @@
   'use strict';
 
   var DAY = 86400000;
+  // 2.10.0: mutual fund codes (Morningstar 0P... ids) helper, loaded before core in the browser
+  // 2.18.0: NSE / BSE weekday holidays (js/holidays.js), loaded before core in the browser
+  function HOL() { if (root && root.Holidays) return root.Holidays; try { return typeof require === 'function' ? require('./holidays.js') : null; } catch (e) { return null; } }
+  function isHoliday(key) { var h = HOL(); return !!(h && h.isHoliday(key)); }
+  function setExtraHolidays(list) { var h = HOL(); return h ? h.setExtra(list) : []; }
+  function MFC() { if (root && root.MfCodes) return root.MfCodes; try { return typeof require === 'function' ? require('./mfcodes.js') : null; } catch (e) { return null; } }
+  // 2.19.5: collapsible folder groups (js/foldtree.js), loaded before core in the browser
+  function FT() { if (root && root.FoldTree) return root.FoldTree; try { return typeof require === 'function' ? require('./foldtree.js') : null; } catch (e) { return null; } }
+  function fixMf(list) { var m = MFC(); if (m) m.fixDrafts(list, MF_MAP); return list; }
+  var MF_MAP = {};
+  function setMfMap(m) { MF_MAP = m || {}; }
 
   // ---------- formatting ----------
   function num(v) {
@@ -94,18 +105,102 @@
   function isMarketOpen(now) {
     var i = istNow(now);
     if (i.day === 0 || i.day === 6) return false;
+    if (isHoliday(i.date.toISOString().slice(0, 10))) return false;
     return i.minutes >= 9 * 60 + 15 && i.minutes <= 15 * 60 + 30;
   }
 
   // ---------- symbols ----------
+  // 2.19.9: holdings imported with only an ISIN as their symbol are priced through the Yahoo ticker found for that ISIN
+  var ISIN_SYM = {};
+  function setIsinMap(m) { ISIN_SYM = m || {}; }
   function yahooSymbol(symbol, exchange) {
     if (!symbol) return '';
     var s = String(symbol).trim().toUpperCase().replace(/\s+/g, '');
+    if (ISIN_SYM[s] && /\.(NS|BO)$/.test(ISIN_SYM[s])) return ISIN_SYM[s];
+    if (/^IN[A-Z0-9]{9}\d$/.test(s)) { // 2.19.10: built-in NSE list (js/isinmap.js)
+      var G = typeof window !== 'undefined' ? window : (typeof globalThis !== 'undefined' ? globalThis : {});
+      if (G.ISIN_NSE && G.ISIN_NSE[s]) return String(G.ISIN_NSE[s]).toUpperCase() + '.NS';
+    }
+    if (/^IN[A-Z0-9]{9}\d$/.test(s)) { var b0 = bseByIsin(s); if (b0 && b0.ticker) return b0.ticker + '.BO'; } // 2.19.12: BSE-only -> TICKER.BO (Yahoo has no CODE.BO)
     if (/\.(NS|BO)$/.test(s) || s.indexOf('^') === 0) return s;
     if (/^(NSE|BSE):/.test(s)) { exchange = s.slice(0, 3); s = s.slice(4); }
     s = s.replace(/-EQ$|-BE$/, '');
-    if (/^\d{6}$/.test(s)) return s + '.BO'; // BSE scrip code
+    if (/^\d{6}$/.test(s)) { var bc = bseIdx().byCode[s]; return (bc && bc.ticker ? bc.ticker : s) + '.BO'; } // BSE scrip code -> Yahoo TICKER.BO (2.19.12)
     return s + ((exchange || 'NSE').toUpperCase() === 'BSE' ? '.BO' : '.NS');
+  }
+
+
+  // ---------- 2.19.12: built-in BSE list (js/bsemap.js) + NSE list (js/isinmap.js) ----------
+  var BSE_IDX = null;
+  function gl() { return typeof window !== 'undefined' ? window : (typeof globalThis !== 'undefined' ? globalThis : {}); }
+  function bseIdx() {
+    if (BSE_IDX) return BSE_IDX;
+    var G = gl(), byIsin = {}, byCode = {}, byTick = {}, all = [];
+    String(G.BSE_LIST || '').split(';').forEach(function (p) {
+      var f = p.split('|'); if (f.length < 4) return;
+      var o = { code: f[0], isin: f[1], ticker: f[2], name: f[3] };
+      byIsin[o.isin] = byIsin[o.isin] || o; byCode[o.code] = o; if (o.ticker) byTick[o.ticker] = byTick[o.ticker] || o; all.push(o);
+    });
+    var nseByIsin = G.ISIN_NSE || {}, nseSym = {};
+    Object.keys(nseByIsin).forEach(function (i) { nseSym[String(nseByIsin[i]).toUpperCase()] = i; });
+    BSE_IDX = { byIsin: byIsin, byCode: byCode, byTick: byTick, all: all, nse: nseByIsin, nseSym: nseSym };
+    return BSE_IDX;
+  }
+  function bseByIsin(isin) { return bseIdx().byIsin[String(isin || '').toUpperCase()] || null; }
+  // Everything the lists know about a stock, from an ISIN, NSE symbol, BSE code or BSE ticker:
+  // { isin, nse, bseCode, name, yahoo } (yahoo = NSE.NS when NSE-listed, else BSECODE.BO), or null
+  function listedInfo(v) {
+    var I = bseIdx(), s = String(v || '').trim().toUpperCase().replace(/\.(NS|BO)$/, '').replace(/^(NSE|BSE):/, '').replace(/-EQ$|-BE$/, '');
+    if (!s) return null;
+    var isin = /^IN[A-Z0-9]{9}\d$/.test(s) ? s : (/^\d{6}$/.test(s) && I.byCode[s] ? I.byCode[s].isin : (I.nseSym[s] || (I.byTick[s] ? I.byTick[s].isin : '')));
+    if (!isin) return null;
+    var b = I.byIsin[isin] || null, n = I.nse[isin] ? String(I.nse[isin]).toUpperCase() : '';
+    if (!b && !n) return null;
+    return { isin: isin, nse: n, bseCode: b ? b.code : '', name: b ? b.name : n, yahoo: n ? n + '.NS' : (b.ticker || b.code) + '.BO', bseTicker: b ? b.ticker : '' };
+  }
+  // 2.19.13: a short / broker name ('LARSEN & TOUBR', 'LARSENTOUBR', 'TATA CONSULTAN') -> listedInfo, only when exactly one
+  // listed company's name starts with it (letters and digits compared, 'LTD' etc. ignored); else null
+  function listedByName(v) {
+    var k = function (x, amp) {
+      var t = String(x || '').toUpperCase()
+        .replace(/\(FV.*$/, '').replace(/[-\s]*(EQTY|EQUITY|EQ)(\b|\d|-|\s|\/).*$/, '').replace(/(LTD|IND|INDUSTR)EQ.*$/, '$1')
+        .replace(/[-\s]+(RE|RS)\.?\s*\d.*$/, '').replace(/\s*\d+(\.\d+)?\s*\/-?.*$/, '').replace(/\s+(NEW|SHARES?)\b.*$/, '');
+      return t.replace(/&/g, amp).replace(/\b(LTD|LIMITED|THE)\b/g, '').replace(/[^A-Z0-9]/g, '');
+    };
+    var I = bseIdx(), best = null;
+    var sym = k(v, '&'); if (sym.length >= 2) { var li = listedInfo(sym); if (li) return li; } // 'BPCL EQUITY', 'ONGC-EQ-RS.5/-'
+    ['AND', ''].forEach(function (amp) {
+      if (best) return;
+      var q = k(v, amp); if (q.length < 3) return;
+      var hits = [];
+      for (var i = 0; i < I.all.length && hits.length < 6; i++) { var nm = k(I.all[i].name, amp); if (nm.indexOf(q) === 0) hits.push({ o: I.all[i], n: nm }); }
+      var ex = hits.filter(function (h) { return h.n === q; });
+      if (ex.length === 1) { best = ex[0].o; return; }
+      if (q.length < 6 || !hits.length) return;
+      hits.sort(function (x, y) { return x.n.length - y.n.length; });
+      // one match, or a clear shortest one (a cut-off broker name such as RELIANCE INDUS)
+      if (hits.length === 1 || (hits.length === 2 && hits[0].n.length <= q.length + 6 && hits[1].n.length > hits[0].n.length + 3)) best = hits[0].o;
+    });
+    return best ? listedInfo(best.isin) : null;
+  }
+  // instant offline company search over the BSE list (+ NSE symbols): best matches first
+  function localStockSearch(q, max) {
+    var I = bseIdx(), Q = String(q || '').trim().toUpperCase(); if (Q.length < 2) return [];
+    var words = Q.split(/\s+/), res = [];
+    I.all.forEach(function (o) {
+      var n = I.nse[o.isin] ? String(I.nse[o.isin]).toUpperCase() : '', nm = o.name.toUpperCase(), sc = 0;
+      if (n === Q || o.ticker === Q || o.code === Q || o.isin === Q) sc = 100;
+      else if (n.indexOf(Q) === 0 || o.ticker.indexOf(Q) === 0) sc = 60;
+      else if (nm.indexOf(Q) === 0) sc = 50;
+      else if (words.every(function (w) { return nm.indexOf(w) >= 0 || n.indexOf(w) >= 0; })) sc = 30;
+      if (!sc) return;
+      if (n) sc += 5;
+      res.push({ sc: sc, o: o, n: n });
+    });
+    res.sort(function (a, b) { return b.sc - a.sc || a.o.name.length - b.o.name.length; });
+    return res.slice(0, max || 12).map(function (r) {
+      return { symbol: r.n || r.o.ticker || r.o.code, yahoo: r.n ? r.n + '.NS' : (r.o.ticker || r.o.code) + '.BO', name: r.o.name, exchange: r.n ? 'NSE' : 'BSE', isin: r.o.isin, bseCode: r.o.code };
+    });
   }
 
   // ---------- FD ----------
@@ -147,10 +242,14 @@
     var span = mat - start;
     var elapsedYears = span > 0 ? totalYears * Math.max(0, Math.min(now, mat) - start) / span : 0;
     var rate = +fd.rate || 0, derived = false;
+    // 2.19.18: principal missing -> worked out from the receipt's maturity amount and the rate
+    var pDerived = false;
+    if (!(P > 0) && rate > 0 && +fd.maturityAmount > 0 && totalYears > 0) { P = Math.round(+fd.maturityAmount / fdAmountAt(1, rate, totalYears, comp)); pDerived = true; }
     if (!(rate > 0) && +fd.maturityAmount > P && P > 0) { var rr = fdSolveRate(P, +fd.maturityAmount, totalYears, comp); if (isFinite(rr)) { rate = rr; derived = true; } }
     var maturity = fdAmountAt(P, rate, totalYears, comp);
     var current = fdAmountAt(P, rate, elapsedYears, comp);
     return {
+      principalDerived: pDerived, principal: P,
       current: current,
       maturity: maturity,
       maturityDate: mat,
@@ -175,21 +274,31 @@
   // so a missing previous close read as 0 and the whole market value of the holding was counted as "today's profit"
   // (same for MF NAVs from AMFI, which have no previous NAV). A previous close carried over from an older quote
   // or a NAV from days ago also turned several days of movement into "today".
-  var DAY_GUARD = 0.25; // a single holding moving more than 25% of its value in a day is treated as bad data
+  // 2.14.5: the plausibility bound is a % move against the previous close: more than ±25% for a stock (NSE / BSE price
+  // bands top out at 20%) or ±15% for a mutual fund NAV is almost always an unadjusted split / bonus, paise vs rupees
+  // or a stale previous close, so that holding is left out of today's total (flagged). Before 2.14.5 the bound was
+  // 25% of the smaller of today's / previous value, which also dropped real falls of 21-25%.
+  var DAY_PCT_MAX = 25, MF_DAY_PCT_MAX = 15;
   function realNum(v) { return typeof v === 'number' && isFinite(v) ? v : NaN; }
   function istDayKey(ms) { return new Date(ms + 5.5 * 3600000).toISOString().slice(0, 10); }
-  function prevWeekdayKey(key) { var d = new Date(key + 'T00:00:00Z'); do { d = new Date(+d - DAY); } while (d.getUTCDay() === 0 || d.getUTCDay() === 6); return d.toISOString().slice(0, 10); }
+  // 2.18.0: previous TRADING day (skips weekends and NSE / BSE holidays)
+  function prevWeekdayKey(key) { var d = new Date(key + 'T00:00:00Z'); do { d = new Date(+d - DAY); } while (d.getUTCDay() === 0 || d.getUTCDay() === 6 || isHoliday(d.toISOString().slice(0, 10))); return d.toISOString().slice(0, 10); }
   // the IST date of the latest NSE session that has started (today after 9:15 on a weekday, else the previous weekday)
   function lastSessionKey(now) {
     var ms = now ? +now : Date.now(), d = new Date(ms + 5.5 * 3600000), key = d.toISOString().slice(0, 10), dow = d.getUTCDay();
-    if (dow >= 1 && dow <= 5 && d.getUTCHours() * 60 + d.getUTCMinutes() >= 555) return key;
+    if (dow >= 1 && dow <= 5 && !isHoliday(key) && d.getUTCHours() * 60 + d.getUTCMinutes() >= 555) return key;
     return prevWeekdayKey(key);
   }
   function quoteIsCurrent(q, now) {
-    if (!q || q.stale) return false;
+    if (!q) return false;
     var t = realNum(+q.time) || realNum(+q.ts);
     if (!(t > 0)) return false;
-    return istDayKey(t) >= lastSessionKey(now);
+    var k = istDayKey(t), last = lastSessionKey(now);
+    if (k < last) return false;
+    if (!q.stale) return true;
+    // 2.19.8: a quote the latest refresh could not update still counts once it carries the session's closing price
+    // (quoted at or after 15:25 IST on the latest session): after the close that price is final, so today's change is real.
+    var m = new Date(t + 5.5 * 3600000); return k > last || m.getUTCHours() * 60 + m.getUTCMinutes() >= 925;
   }
   // NAV dates: mfapi "30-11-2026", AMFI "30-Nov-2026"
   var MON3 = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
@@ -205,13 +314,16 @@
     var k = navDayKey(nav && nav.date); if (!k) return false;
     return k >= prevWeekdayKey(lastSessionKey(now));
   }
-  // returns { change, pct, flag } for qty units moving from prev to price (sign -1 for shorts)
-  function dayMove(qty, price, prev, sign) {
-    if (!(price > 0) || !(prev > 0) || !qty) return { change: 0, pct: 0 };
-    var ch = qty * (price - prev) * sign, pct = (price - prev) / prev * 100 * sign;
-    var base = Math.abs(qty * Math.min(price, prev)); // ±25% of the holding value (today or at the previous close, the smaller)
-    if (base > 0 && Math.abs(ch) > DAY_GUARD * base) return { change: 0, pct: 0, flag: 'Day move of ' + (Math.round(pct * 10) / 10) + '% (price ' + price + ' vs previous ' + prev + ') looks wrong: left out of today\'s total' };
-    return { change: ch, pct: pct };
+  // returns { change, pct, known, flag } for qty units moving from prev to price (sign -1 for shorts).
+  // known = false: no usable previous close / NAV (only a positive finite number counts; JSON-cached NaN is null)
+  // or an implausible move; such a holding adds 0 and is left out of advances / declines.
+  function posNum(v) { return typeof v === 'number' && isFinite(v) && v > 0 ? v : NaN; }
+  function dayMove(qty, price, prev, sign, maxPct) {
+    price = posNum(price); prev = posNum(prev); sign = sign || 1;
+    if (isNaN(price) || isNaN(prev) || !qty) return { change: 0, pct: 0, known: false };
+    var raw = (price - prev) / prev * 100, lim = maxPct > 0 ? maxPct : DAY_PCT_MAX;
+    if (Math.abs(raw) > lim) return { change: 0, pct: 0, known: false, flag: 'Day move of ' + (Math.round(raw * 10) / 10) + '% (price ' + price + ' vs previous ' + prev + ') looks wrong: left out of today\'s total' };
+    return { change: qty * (price - prev) * sign, pct: raw * sign, known: true };
   }
 
   function stockMetrics(h, q, now) {
@@ -229,7 +341,7 @@
     var mv = hasPrice ? qty * price : cost;
     var pnl = hasPrice ? (short ? cost - mv : mv - cost) : 0;
     // today's change: only a market price from a current (today's session, not stale) quote with a real previous close
-    var dm = (hasPrice && !manual && !fromFile && quoteIsCurrent(q, now)) ? dayMove(qty, price, prev, short ? -1 : 1) : { change: 0, pct: 0 };
+    var dm = (hasPrice && !manual && !fromFile && quoteIsCurrent(q, now)) ? dayMove(qty, price, prev, short ? -1 : 1, DAY_PCT_MAX) : { change: 0, pct: 0, known: false };
     // priceSource: 'live' (fresh quote), 'stale' (last known price; latest refresh failed), 'cost' (no price ever -> valued at cost)
     var src = manual ? 'manual' : (fromFile ? 'file' : (hasPrice ? (q.stale ? 'stale' : 'live') : 'cost'));
     return {
@@ -241,6 +353,7 @@
       pnlPct: cost ? (pnl / cost) * 100 : 0,
       dayChange: dm.change,
       dayChangePct: dm.pct,
+      dayKnown: !!dm.known,
       dayFlag: dm.flag || ''
     };
   }
@@ -250,14 +363,17 @@
     var invested = +h.invested || 0;
     var n = nav ? realNum(nav.nav) : NaN;
     if (!(n > 0)) n = NaN;
-    var value = isNaN(n) ? invested : units * n;
+    // 2.10.0: a fund with no AMFI NAV yet (e.g. moved from stocks, scheme still being looked up) uses the statement price
+    var fileNav = !(n > 0) && +h.lastNav > 0 ? +h.lastNav : NaN;
+    var value = isNaN(n) ? (fileNav > 0 ? units * fileNav : invested) : units * n;
     var prev = nav ? realNum(nav.prevNav) : NaN;
-    var dm = (!isNaN(n) && navIsCurrent(nav, now)) ? dayMove(units, n, prev, 1) : { change: 0, pct: 0 };
+    var dm = (!isNaN(n) && navIsCurrent(nav, now)) ? dayMove(units, n, prev, 1, MF_DAY_PCT_MAX) : { change: 0, pct: 0, known: false };
     return {
-      price: n, hasPrice: !isNaN(n), invested: invested, value: value,
+      price: isNaN(n) ? fileNav : n, hasPrice: !isNaN(n), priceSource: isNaN(n) ? (fileNav > 0 ? 'file' : 'cost') : 'nav', invested: invested, value: value,
       pnl: value - invested, pnlPct: invested ? ((value - invested) / invested) * 100 : 0,
       dayChange: dm.change,
       dayChangePct: dm.pct,
+      dayKnown: !!dm.known,
       dayFlag: dm.flag || ''
     };
   }
@@ -269,7 +385,7 @@
     return { invested: inv, value: val, pnl: val - inv, pnlPct: inv ? ((val - inv) / inv) * 100 : 0, dayChange: 0, dayChangePct: 0 };
   }
 
-  var CLASS_LABEL = { stock: 'Stocks', mf: 'Mutual Funds', fd: 'Fixed Deposits', ppf: 'PPF', epf: 'EPF', nps: 'NPS', gold: 'Gold', bond: 'Bonds', realestate: 'Real Estate', crypto: 'Crypto', other: 'Other' };
+  var CLASS_LABEL = { stock: 'Stocks', mf: 'Mutual Funds', fd: 'Fixed Deposits', ppf: 'PPF', epf: 'EPF', nps: 'NPS', gold: 'Gold', sgb: 'SGBs', bond: 'Bonds', realestate: 'Real Estate', crypto: 'Crypto', other: 'Other' };
 
   function assetClass(h) {
     if (h.type === 'other') return h.subtype || 'other';
@@ -285,11 +401,11 @@
       sub = stockLabel(h) + ' · ' + (h.exchange || 'NSE') + (h.isin && cleanSymbol(h.isin) !== cleanSymbol(stockLabel(h)) && isCodeLike(h.symbol) ? ' · ' + cleanSymbol(h.isin) : '') + (h.position === 'short' ? ' · SHORT' : '') + ' · ' + fmtNum(h.qty, 4) + ' sh';
     } else if (h.type === 'mf') {
       m = mfMetrics(h, ctx.navs && ctx.navs[h.schemeCode]);
-      name = h.name || ('Scheme ' + h.schemeCode);
-      sub = fmtNum(h.units, 3) + ' units';
+      name = h.name || (h.schemeCode ? 'Scheme ' + h.schemeCode : (h.msId ? 'Mutual fund ' + h.msId : 'Mutual fund'));
+      sub = (h.folio ? 'Folio ' + h.folio + ' · ' : '') + fmtNum(h.units, 3) + ' units' + (h.sipActive ? ' · SIP · ' + (h.sipFrequency === 'weekly' ? 'weekly' : 'monthly') : (h.sipInstallment ? ' · SIP' : ''));
     } else if (h.type === 'fd') {
       var f = fdValue(h, asOf);
-      var fP = pnum(h.principal) || 0;
+      var fP = pnum(h.principal) || (f.principalDerived ? f.principal : 0);
       if (!isFinite(f.current)) f.current = fP;
       if (!isFinite(f.interestEarned)) f.interestEarned = f.current - fP;
       // 2.8.0: a matured FD is NOT closed automatically. It keeps counting in net worth at its maturity value
@@ -298,6 +414,12 @@
       m = { invested: fP, value: f.current, pnl: f.interestEarned, pnlPct: fP ? f.interestEarned / fP * 100 : 0, dayChange: 0, dayChangePct: 0, fd: f };
       name = (h.bank || 'FD');
       sub = (+h.rate || 0) + '% · matures ' + fmtDate(f.maturityDate);
+    } else if (isDebt(h)) {
+      var sg = isSgb(h), qd = h.symbol && ctx.quotes ? ctx.quotes[yahooSymbol(h.symbol, h.exchange)] : null;
+      m = sg ? sgbMetrics(h, qd, asOf) : bondMetrics(h, qd, asOf);
+      name = h.name || h.series || h.symbol || (sg ? 'Sovereign Gold Bond' : 'Bond');
+      var md = sg ? m.sgb.maturityDate : m.bond.maturityDate;
+      sub = (sg ? 'SGB' : 'Bond' + (+h.coupon > 0 ? ' · ' + (+h.coupon) + '%' : '')) + (h.symbol ? ' · ' + cleanSymbol(h.symbol) : '') + (+h.qty > 0 ? ' · ' + fmtNum(h.qty, 4) + (sg ? ' g' : ' units') : '') + (md ? ' · ' + (m.matured ? 'matured ' : 'matures ') + fmtDate(md) : '') + (debtRedeemed(h) ? ' · REDEEMED' : '');
     } else {
       m = otherMetrics(h);
       name = h.name || CLASS_LABEL[assetClass(h)] || 'Investment';
@@ -315,15 +437,188 @@
   // 2.6: view filter by asset class: 'stock' | 'mf' | 'fd' | 'other' (PPF, EPF, NPS, gold, bonds, property...)
   // 2.7.9: an FD marked Redeemed (paid out; stored as 'closed') or Renewed no longer counts in net worth or any total.
   // 2.8.0: maturity alone never makes an FD inactive (no auto-close).
-  function fdInactive(h) { return !!h && h.type === 'fd' && (h.fdStatus === 'closed' || h.fdStatus === 'renewed'); }
-  function viewClass(h) { var t = h && h.type; return t === 'stock' || t === 'mf' || t === 'fd' ? t : 'other'; }
+  // 2.14.5: 'redeemed' is accepted as the same as 'closed' (the stored value stays 'closed' for older backups / devices).
+  function fdRedeemed(h) { return !!h && h.type === 'fd' && (h.fdStatus === 'closed' || h.fdStatus === 'redeemed'); }
+  function fdInactive(h) { return fdRedeemed(h) || (!!h && h.type === 'fd' && h.fdStatus === 'renewed'); }
+  // 2.14.6: SGBs and bonds are their own classes ('sgb', 'bond')
+  function viewClass(h) { var t = h && h.type; if (t === 'stock' || t === 'mf' || t === 'fd') return t; if (isSgb(h)) return 'sgb'; if (isBond(h)) return 'bond'; return 'other'; }
+  // ---------- 2.14.6: Sovereign Gold Bonds (SGB) and bonds as their own asset classes ----------
+  // Stored as type 'other' with subtype 'sgb' / 'bond', so older app versions (and synced devices not yet updated)
+  // keep showing them as Other at invested / current value. They use the stock field names (qty, avgPrice, symbol,
+  // exchange, isin, lastPrice, manualPrice), so an SGB / bond moved from stocks keeps its live price and can move back.
+  // SGB: qty = units (1 unit = 1 gram), issuePrice per gram, issueDate, maturityDate (issue + 8 years), rate 2.5% a
+  // year on the issue price, paid half-yearly. Bond: faceValue, qty, avgPrice (purchase price), coupon %, couponFreq,
+  // maturityDate. A matured SGB / bond keeps counting in net worth until it is marked Redeemed (debtStatus), like FDs.
+  var SGB_RATE = 2.5, SGB_MONTHS = 96;
+  var BOND_FREQ = { monthly: 1, quarterly: 3, 'half-yearly': 6, yearly: 12 };
+  function isSgb(h) { return !!h && h.type === 'other' && h.subtype === 'sgb'; }
+  function isBond(h) { return !!h && h.type === 'other' && h.subtype === 'bond'; }
+  function isDebt(h) { return isSgb(h) || isBond(h); }
+  function debtRedeemed(h) { return isDebt(h) && (h.debtStatus === 'redeemed' || h.debtStatus === 'closed'); }
+  function holdingInactive(h) { return fdInactive(h) || debtRedeemed(h); }
+  // "SGB" alone counts only with a year / series / gold / bond word after it (never "SGB Logistics Ltd")
+  var SGB_NAME = /SOVEREIGN\s*GOLD|\bSOV\.?\s*GOLD\b|\bGOLD\s*BONDS?\b|\bSGBS?\b(?=.*(\d{2}|SERIES|\bSR\b|TRANCHE|GOLD|BOND))/i;
+  var SGB_SYM = /^SGB[A-Z]{0,6}\d{2,4}[A-Z]{0,6}$/;
+  var FUNDISH = /\b(ETF|BEES|FUNDS?|INDEX|MUTUAL|GROWTH|IDCW|PLAN|SCHEME OF)\b/i;
+  function debtParts(h) {
+    var sym = String((h && h.symbol) || '').toUpperCase().replace(/\s+/g, '').replace(/^(NSE|BSE):/, '').replace(/\.(NS|BO)$/, '');
+    var series = '', sm = sym.match(/^(.+)-([A-Z0-9]{2})$/);
+    if (sm) { sym = sm[1]; series = sm[2]; }
+    var isin = String((h && h.isin) || '').toUpperCase().replace(/\s+/g, '');
+    if (!/^IN[A-Z0-9]{10}$/.test(isin)) isin = /^IN[A-Z0-9]{10}$/.test(sym) ? sym : '';
+    return { sym: sym, series: series, isin: isin, name: String((h && h.name) || '').toUpperCase().replace(/\s+/g, ' ').trim() };
+  }
+  // 'sgb' | 'bond' | '' for a stock-like holding or import draft. Conservative: an equity-share ISIN (INE....01...)
+  // or a fund / ETF name is never a bond (e.g. BHARAT BOND ETF, a company called "... Bonds Ltd").
+  function debtKind(h) {
+    if (!h || h.type === 'mf' || h.position === 'short') return '';
+    var p = debtParts(h), n = p.name, s = p.sym, isin = p.isin;
+    if (FUNDISH.test(n) || /^INF/.test(isin) || /(BEES|ETF)$/.test(s) || /^EBBETF/.test(s)) return '';
+    var eqIsin = /^IN[E9][A-Z0-9]{4}0[1-6][A-Z0-9]{2}\d$/.test(isin);
+    // central / state government securities: IN + 2-digit issuer code + 20YY (IN0020200153 = SGB 2020-21 Sr III, IN1520... = SDL)
+    var govIsin = /^IN\d{2}(19|20)\d{2}[A-Z0-9]{4}$/.test(isin);
+    var gold = SGB_NAME.test(n) || /\bGOLD\b/.test(n) && /\bBOND/.test(n);
+    if (!eqIsin && (SGB_SYM.test(s) || p.series === 'GB' || gold || (govIsin && /GOLD|SGB/.test(n + ' ' + s)))) return 'sgb';
+    if (eqIsin) return '';
+    if (govIsin || /^INE[A-Z0-9]{4}0[78][A-Z0-9]{2}\d$/.test(isin)) return 'bond';
+    if (/^(N[0-9A-Z]|GS|TB|SG)$/.test(p.series)) return 'bond';
+    if (/^\d{3,4}GS20\d{2}[A-Z]?$/.test(s) || /^(91|182|364)D\d{6}$/.test(s)) return 'bond';
+    if (/\bPREF(ERENCE)?\b/.test(n)) return '';
+    var coupon = /(^|[^\d.])\d{1,2}(\.\d{1,4})?\s*%/.test(n) || /\b\d{1,2}\.\d{1,4}\s*(GS|GOI|SDL)\b/.test(n);
+    var year = /\b(19|20)\d{2}\b/.test(n) || /\b(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)[A-Z]*[\s\-']*\d{2}\b/.test(n);
+    var strong = /\b(NCDS?|DEBENTURES?|G-?SECS?|GOI|T-?BILLS?|TREASURY BILLS?|SDL|TAX ?FREE|STRIPS)\b/.test(n);
+    var bondWord = /\bBONDS?\b/.test(n) && !/\bBONDS?\s*(LTD|LIMITED|INDIA|CORP|CO)\b\.?\s*$/.test(n);
+    if (coupon && (year || strong || bondWord)) return 'bond';
+    if ((strong || bondWord) && year) return 'bond';
+    return '';
+  }
+  var MON_IX = { JAN: 0, FEB: 1, MAR: 2, APR: 3, MAY: 4, JUN: 5, JUL: 6, AUG: 7, SEP: 8, OCT: 9, NOV: 10, DEC: 11 };
+  // NSE SGB symbols carry the maturity month and year: SGBFEB32IV = matures Feb 2032 (issued Feb 2024, Series IV)
+  function sgbSeriesInfo(symbol) {
+    var m = debtParts({ symbol: symbol }).sym.match(/^SGB(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)(\d{2})/);
+    if (!m) return null;
+    var mat = new Date(Date.UTC(2000 + +m[2], MON_IX[m[1]], 15));
+    return { maturityDate: isoDate(mat), issueDate: isoDate(addMonths(mat, -SGB_MONTHS)), estimated: true };
+  }
+  function asOfDate(asOf) { if (asOf === undefined || asOf === null || asOf === '') return new Date(); if (asOf instanceof Date) return asOf; return typeof asOf === 'number' ? new Date(asOf) : (parseDate(asOf) || new Date()); }
+  function sgbMaturityDate(h) { var m = parseDate(h.maturityDate); if (m) return m; var i = parseDate(h.issueDate); return i ? addMonths(i, SGB_MONTHS) : null; }
+  // interest 2.5% a year on the issue price, paid every 6 months from the issue date (last payout with the redemption)
+  function sgbInterest(h, asOf) {
+    var now = asOfDate(asOf), units = +h.qty || 0, ip = +h.issuePrice || +h.avgPrice || 0;
+    var rate = h.rate === undefined || h.rate === null || h.rate === '' ? SGB_RATE : +h.rate || 0;
+    var per = units * ip * rate / 100 / 2, issue = parseDate(h.issueDate), mat = sgbMaturityDate(h), from = parseDate(h.buyDate);
+    var o = { rate: rate, perPayout: per, perYear: per * 2, paid: 0, paidCount: 0, next: null, nextAmount: 0, accrued: 0, remaining: 0, issueDate: issue, maturityDate: mat, matured: !!mat && now >= mat };
+    if (!issue || !mat || !(per > 0)) return o;
+    var last = from && from > issue ? from : issue;
+    for (var k = 1; k <= 40; k++) {
+      var d = addMonths(issue, 6 * k); if (d > mat) d = mat;
+      if (d <= now) { if (!from || d > from) { o.paidCount++; o.paid += per; } last = d > last ? d : last; }
+      else { if (!o.next) o.next = d; o.remaining++; }
+      if (+d >= +mat) break;
+    }
+    if (o.next) { o.nextAmount = per; var span = o.next - last; o.accrued = span > 0 ? per * Math.max(0, Math.min(1, (now - last) / span)) : 0; }
+    return o;
+  }
+  // coupon dates step back from the maturity date every 12 / 6 / 3 / 1 months
+  function bondCoupon(h, asOf) {
+    var now = asOfDate(asOf), qty = +h.qty || 0, face = +h.faceValue || 0, c = +h.coupon || 0, months = BOND_FREQ[h.couponFreq || 'yearly'];
+    var mat = parseDate(h.maturityDate), issue = parseDate(h.issueDate);
+    var o = { coupon: c, freq: h.couponFreq || 'yearly', perCoupon: 0, perYear: qty * face * c / 100, accrued: 0, next: null, nextAmount: 0, last: null, maturityDate: mat, matured: !!mat && now >= mat };
+    if (!mat || !months || !(c > 0) || !(face > 0) || !(qty > 0)) return o;
+    o.perCoupon = qty * face * c / 100 * months / 12;
+    if (o.matured) return o;
+    var k = 1, prev = addMonths(mat, -months);
+    while (prev > now && k < 1200) { k++; prev = addMonths(mat, -months * k); }
+    var next = addMonths(mat, -months * (k - 1)), last = issue && issue > prev ? issue : prev;
+    o.next = next; o.last = last; o.nextAmount = o.perCoupon;
+    var span = next - prev; o.accrued = span > 0 ? o.perCoupon * Math.max(0, Math.min(1, (now - last) / span)) : 0;
+    return o;
+  }
+  function legacyDebt(h) { var o = otherMetrics(h); o.legacy = true; o.priceSource = 'manual'; return o; }
+  // value: live exchange price of the SGB symbol > manual price per gram > statement price > issue / buy price
+  function sgbMetrics(h, q, asOf) {
+    if (!(+h.qty > 0)) { var lo = legacyDebt(h); lo.sgb = sgbInterest(h, asOf); return lo; }
+    var hh = h; if (!(+h.avgPrice > 0) && +h.issuePrice > 0) hh = Object.assign({}, h, { avgPrice: +h.issuePrice });
+    var m = stockMetrics(hh, h.symbol ? q : null, asOf === undefined ? undefined : +asOfDate(asOf));
+    m.sgb = sgbInterest(h, asOf); m.matured = m.sgb.matured;
+    return m;
+  }
+  // value: live price (listed bond) > manual price > statement price > face value; a matured bond is valued at face
+  // value (its redemption amount) and keeps counting until it is marked Redeemed.
+  function bondMetrics(h, q, asOf) {
+    if (!(+h.qty > 0)) { var lo = legacyDebt(h); lo.bond = bondCoupon(h, asOf); return lo; }
+    var face = +h.faceValue || 0, cp = bondCoupon(h, asOf), hh = Object.assign({}, h), faceUsed = false;
+    if (!(+hh.avgPrice > 0) && face > 0) hh.avgPrice = face;
+    if (cp.matured && face > 0) { hh.manualPrice = face; hh.lastPrice = 0; faceUsed = true; }
+    else if (!(+h.manualPrice > 0) && !(+h.lastPrice > 0) && face > 0) { hh.lastPrice = face; faceUsed = true; }
+    var m = stockMetrics(hh, h.symbol && !cp.matured ? q : null, asOf === undefined ? undefined : +asOfDate(asOf));
+    if (faceUsed && (m.priceSource === 'file' || m.priceSource === 'manual')) m.priceSource = 'face';
+    cp.faceValue = face; cp.redemption = (+h.qty || 0) * face;
+    m.bond = cp; m.matured = cp.matured;
+    return m;
+  }
+  function couponText(c) { return { monthly: 'monthly', quarterly: 'quarterly', 'half-yearly': 'half-yearly', yearly: 'yearly', none: 'cumulative / zero coupon' }[c || 'yearly'] || 'yearly'; }
+  // move a stock (or an Other > Gold holding named like an SGB) to SGB / Bonds; keeps every field, remembers where it
+  // came from (debtFrom) for Undo. Returns true when it changed.
+  function toDebt(h, kind) {
+    if (!h || (kind !== 'sgb' && kind !== 'bond')) return false;
+    if (isDebt(h) && h.subtype === kind) return false;
+    if (!h.debtFrom) h.debtFrom = { type: h.type, subtype: h.subtype === undefined ? null : h.subtype };
+    var qty = +h.qty || 0;
+    if (h.type === 'other') {
+      // Other > Gold: invested / current value become a price per gram when units are known (same value as before)
+      if (qty > 0 && +h.invested > 0 && !(+h.avgPrice > 0)) h.avgPrice = +h.invested / qty;
+      if (qty > 0 && h.currentValue !== '' && h.currentValue !== undefined && h.currentValue !== null && isFinite(+h.currentValue) && !(+h.manualPrice > 0)) h.manualPrice = +h.currentValue / qty;
+    } else {
+      h.type = 'other';
+      if (qty > 0 && +h.avgPrice > 0 && !(+h.invested > 0)) h.invested = qty * +h.avgPrice;
+      if (qty > 0 && +h.lastPrice > 0 && (h.currentValue === undefined || h.currentValue === '')) h.currentValue = qty * +h.lastPrice;
+    }
+    h.subtype = kind;
+    var pp = debtParts(h);
+    if (h.symbol && pp.series) { if (kind === 'bond' && !h.nseSeries) h.nseSeries = pp.series; h.symbol = pp.sym; } // SGBFEB32IV-GB -> SGBFEB32IV
+    if (h.symbol && /\s/.test(String(h.symbol).trim())) h.symbol = ''; // a name in the symbol column
+    if (kind === 'sgb') {
+      if (!(+h.issuePrice > 0) && +h.avgPrice > 0) h.issuePrice = +h.avgPrice;
+      if (!h.series) h.series = h.name || h.symbol || '';
+      var si = h.symbol ? sgbSeriesInfo(h.symbol) : null;
+      if (si && !h.issueDate && !h.maturityDate) { h.issueDate = si.issueDate; h.maturityDate = si.maturityDate; h.datesEstimated = 1; }
+    } else {
+      var cm = String(h.name || '').match(/(^|[^\d.])(\d{1,2}(?:\.\d{1,4})?)\s*%/);
+      if (cm && !(+h.coupon > 0)) h.coupon = +cm[2];
+    }
+    return true;
+  }
+  function undoDebt(h) {
+    if (!h || !h.debtFrom) return false;
+    h.type = h.debtFrom.type || 'stock';
+    if (h.debtFrom.subtype === null || h.debtFrom.subtype === undefined) delete h.subtype; else h.subtype = h.debtFrom.subtype;
+    delete h.debtFrom; h.debtKeep = 1;
+    return true;
+  }
+  // stocks that are SGBs / bonds and Other > Gold holdings named like an SGB. Never deletes; holdings moved back by the
+  // user (debtKeep) are left alone. Returns [{ id, kind, from }].
+  function reclassifyDebt(st) {
+    var moved = [];
+    ((st && st.holdings) || []).forEach(function (h) {
+      if (!h || h.debtKeep) return;
+      var kind = '';
+      if (h.type === 'stock') kind = debtKind(h);
+      else if (h.type === 'other' && h.subtype === 'gold' && SGB_NAME.test(String(h.name || '') + ' ' + String(h.notes || ''))) kind = 'sgb';
+      if (!kind) return;
+      var from = h.type === 'stock' ? 'stock' : 'gold';
+      if (toDebt(h, kind)) moved.push({ id: h.id, kind: kind, from: from });
+    });
+    return moved;
+  }
+  function hasDebt(st, kind) { return ((st && st.holdings) || []).some(function (h) { return kind === 'sgb' ? isSgb(h) : isBond(h); }); }
   function summarize(state, ctx, opts) {
     opts = opts || {};
     var c = { members: state.members, quotes: ctx.quotes || {}, navs: ctx.navs || {} };
     var idSet = null;
     if (opts.memberIds) { idSet = {}; opts.memberIds.forEach(function (id) { idSet[id] = 1; }); }
     var rows = (state.holdings || [])
-      .filter(function (h) { return (opts.includeClosed || !fdInactive(h)) && (!opts.memberId || h.memberId === opts.memberId) && (!idSet || idSet[h.memberId]) && (!opts.cls || viewClass(h) === opts.cls); })
+      .filter(function (h) { return (opts.includeClosed || !holdingInactive(h)) && (!opts.memberId || h.memberId === opts.memberId) && (!idSet || idSet[h.memberId]) && (!opts.cls || viewClass(h) === opts.cls); })
       .map(function (h) { return holdingRow(h, c, opts.asOf); });
     var t = { invested: 0, value: 0, pnl: 0, dayChange: 0, dayFlagged: 0, dayFlags: [], byClass: {}, byMember: {}, unpriced: 0, unpricedValue: 0, stale: 0, staleValue: 0, priced: 0 };
     rows.forEach(function (r) {
@@ -368,7 +663,7 @@
     var q = (f.q || '').toLowerCase();
     return rows.filter(function (r) {
       if (f.cls && f.cls !== 'all') {
-        if (f.cls === 'others') { if (['stock', 'mf', 'fd'].indexOf(r.cls) >= 0) return false; }
+        if (f.cls === 'others') { if (['stock', 'mf', 'fd', 'sgb', 'bond'].indexOf(r.cls) >= 0) return false; }
         else if (r.cls !== f.cls) return false;
       }
       if (f.memberId && r.memberId !== f.memberId) return false;
@@ -401,6 +696,7 @@
       exchange: m.fullExchangeName || m.exchangeName,
       price: m.regularMarketPrice, prevClose: prev,
       dayHigh: m.regularMarketDayHigh, dayLow: m.regularMarketDayLow, volume: m.regularMarketVolume,
+      open: isFinite(m.regularMarketOpen) ? m.regularMarketOpen : (m.range === '1d' && r.indicators && r.indicators.quote && r.indicators.quote[0] && r.indicators.quote[0].open ? r.indicators.quote[0].open.filter(function (x) { return isFinite(x) && x !== null; })[0] : undefined), // 2.19.1: today's candle
       high52: m.fiftyTwoWeekHigh, low52: m.fiftyTwoWeekLow,
       time: m.regularMarketTime ? m.regularMarketTime * 1000 : Date.now(),
       series: series
@@ -420,12 +716,86 @@
   function parseMfLatest(json) {
     var j = typeof json === 'string' ? JSON.parse(json) : json;
     var d = (j && j.data) || [];
+    // 2.14.5: '/latest' has one NAV; '?startDate=&endDate=' (last ~2 weeks) has the previous one too. Rows are
+    // ordered newest first by date (not trusted as given); the previous NAV counts only when it is a real positive
+    // number from at most 7 days before the latest NAV (weekends / holidays), otherwise there is no day change.
+    d = d.filter(function (r) { return r && posNum(parseFloat(r.nav)) > 0 && navDayKey(r.date); })
+      .sort(function (a, b) { return navDayKey(b.date) < navDayKey(a.date) ? -1 : (navDayKey(b.date) > navDayKey(a.date) ? 1 : 0); });
     if (!d.length) throw new Error('No NAV');
+    var k0 = navDayKey(d[0].date), k1 = d[1] ? navDayKey(d[1].date) : '';
+    var gap = k1 ? (Date.parse(k0) - Date.parse(k1)) / DAY : 0, prevOk = gap > 0 && gap <= 7;
     return {
       nav: parseFloat(d[0].nav), date: d[0].date,
-      prevNav: d[1] ? parseFloat(d[1].nav) : NaN,
+      prevNav: prevOk ? parseFloat(d[1].nav) : NaN, prevDate: prevOk ? d[1].date : '',
       name: j.meta && j.meta.scheme_name, house: j.meta && j.meta.fund_house, category: j.meta && j.meta.scheme_category
     };
+  }
+
+  function parseMfNavOnOrBefore(data, date) {
+    var target = parseDate(date);
+    if (!target || !Array.isArray(data)) return null;
+    var targetDay = Date.UTC(target.getUTCFullYear(), target.getUTCMonth(), target.getUTCDate());
+    var bestDay = -Infinity, best = null;
+    data.forEach(function (row) {
+      if (!row) return;
+      var d = parseDate(row.date), nav = parseFloat(row.nav);
+      if (!d || !(nav > 0) || !isFinite(nav)) return;
+      var day = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+      if (day <= targetDay && day > bestDay) { bestDay = day; best = { nav: nav, date: isoDate(d) }; }
+    });
+    return best;
+  }
+
+  function mfSipDates(schedule, through) {
+    schedule = schedule || {};
+    var start = parseDate(schedule.startDate), end = parseDate(through);
+    var frequency = schedule.frequency || 'monthly', months = +schedule.durationMonths || 0;
+    if (!start || !end || (frequency !== 'weekly' && frequency !== 'monthly') || months < 0 || months > 1200 || Math.floor(months) !== months) return [];
+    var limit = months ? addMonths(start, months) : null, out = [], index = 0, date;
+    while (index < 3000) {
+      date = frequency === 'weekly' ? new Date(start.getTime() + index * 7 * DAY) : addMonths(start, index);
+      if (date > end || (limit && date >= limit)) break;
+      out.push(isoDate(date));
+      index++;
+    }
+    return out;
+  }
+
+  function applyMfSipSchedule(holding, history, through) {
+    if (!holding || holding.type !== 'mf' || !holding.sipActive) return { added: 0, amount: 0, units: 0 };
+    var dates = mfSipDates({ startDate: holding.sipStartDate, frequency: holding.sipFrequency, durationMonths: holding.sipDurationMonths }, through);
+    var amount = +holding.sipAmount;
+    if (!(amount > 0) || !isFinite(amount) || !dates.length) return { added: 0, amount: 0, units: 0 };
+    var entries = Array.isArray(holding.sipContributions) ? holding.sipContributions : [];
+    var existing = Object.create(null);
+    entries.forEach(function (entry) { if (entry && entry.date) existing[entry.date] = 1; });
+    var added = 0, addedAmount = 0, addedUnits = 0;
+    dates.forEach(function (date) {
+      if (existing[date]) return;
+      var nav = parseMfNavOnOrBefore(history, date);
+      if (!nav) return;
+      var today = isoDate(new Date()), todayDate = parseDate(today);
+      if (date === today && todayDate && todayDate.getUTCDay() > 0 && todayDate.getUTCDay() < 6 && nav.date !== date) return;
+      var units = amount / nav.nav;
+      if (!(units > 0) || !isFinite(units)) return;
+      entries.push({ date: date, amount: amount, nav: nav.nav, navDate: nav.date, units: units });
+      existing[date] = 1;
+      added++;
+      addedAmount += amount;
+      addedUnits += units;
+    });
+    if (!isFinite(+holding.sipBaseInvested)) {
+      holding.sipBaseInvested = (+holding.invested || 0) - entries.reduce(function (sum, entry) { return sum + (+entry.amount || 0); }, 0);
+    }
+    if (!isFinite(+holding.sipBaseUnits)) {
+      holding.sipBaseUnits = (+holding.units || 0) - entries.reduce(function (sum, entry) { return sum + (+entry.units || 0); }, 0);
+    }
+    holding.sipContributions = entries;
+    holding.invested = (+holding.sipBaseInvested || 0) + entries.reduce(function (sum, entry) { return sum + (+entry.amount || 0); }, 0);
+    holding.units = (+holding.sipBaseUnits || 0) + entries.reduce(function (sum, entry) { return sum + (+entry.units || 0); }, 0);
+    var duration = +holding.sipDurationMonths || 0, start = parseDate(holding.sipStartDate), end = parseDate(through);
+    if (duration && start && end && end >= addMonths(start, duration) && dates.every(function (date) { return !!existing[date]; })) holding.sipActive = false;
+    return { added: added, amount: addedAmount, units: addedUnits };
   }
 
   function parseAmfiNav(text, codes) {
@@ -551,6 +921,78 @@
   }
 
   // ---------- import parsing ----------
+  // 2.14.8: import files are recognised by their bytes, not their extension (an ICICI "Eqportfolio.xls" is a UTF-8 CSV).
+  var CP1252 = { 128: 8364, 130: 8218, 131: 402, 132: 8222, 133: 8230, 134: 8224, 135: 8225, 136: 710, 137: 8240, 138: 352, 139: 8249, 140: 338, 142: 381, 145: 8216, 146: 8217, 147: 8220, 148: 8221, 149: 8226, 150: 8211, 151: 8212, 152: 732, 153: 8482, 154: 353, 155: 8250, 156: 339, 158: 382, 159: 376 };
+  function toBytes(b) { return b instanceof Uint8Array ? b : (b && b.buffer instanceof ArrayBuffer ? new Uint8Array(b.buffer, b.byteOffset || 0, b.byteLength) : new Uint8Array(b || [])); }
+  function sniffFormat(bytes) {
+    var b = toBytes(bytes);
+    if (b.length >= 4 && b[0] === 0x50 && b[1] === 0x4b && (b[2] === 3 || b[2] === 5 || b[2] === 7)) return 'zip'; // xlsx / xlsm / ods
+    if (b.length >= 8 && b[0] === 0xd0 && b[1] === 0xcf && b[2] === 0x11 && b[3] === 0xe0) return 'xls'; // Excel 97-2003 (OLE)
+    if (b.length >= 5 && b[0] === 0x25 && b[1] === 0x50 && b[2] === 0x44 && b[3] === 0x46) return 'pdf';
+    if ((b[0] === 0xff && b[1] === 0xd8) || (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e) || (b[0] === 0x52 && b[1] === 0x49 && b[8] === 0x57 && b[9] === 0x45)) return 'image';
+    var head = decodeText(b.subarray(0, 2048)).text.replace(/^\s+/, '').slice(0, 600).toLowerCase();
+    if (/^<\?xml[\s\S]*urn:schemas-microsoft-com:office:spreadsheet|^<(!doctype html|html|table)\b/.test(head) || /<table[\s>]/.test(head)) return 'html'; // Excel "xls" saved as HTML / SpreadsheetML
+    return 'text';
+  }
+  // text encoding: UTF-8 (with / without BOM), UTF-16 LE / BE (BOM, or every other byte 0), else windows-1252
+  function decodeText(bytes) {
+    var b = toBytes(bytes), enc, start = 0;
+    if (b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf) { enc = 'utf-8'; start = 3; }
+    else if (b[0] === 0xff && b[1] === 0xfe) { enc = 'utf-16le'; start = 2; }
+    else if (b[0] === 0xfe && b[1] === 0xff) { enc = 'utf-16be'; start = 2; }
+    else {
+      var n = Math.min(b.length, 4000), ev = 0, od = 0;
+      for (var i = 0; i < n; i++) if (b[i] === 0) { if (i % 2) od++; else ev++; }
+      var half = n / 2;
+      if (n >= 4 && od > half * 0.3 && ev < half * 0.05) enc = 'utf-16le';
+      else if (n >= 4 && ev > half * 0.3 && od < half * 0.05) enc = 'utf-16be';
+      else enc = validUtf8(b) ? 'utf-8' : 'windows-1252';
+    }
+    var body = b.subarray(start), text = '';
+    if (enc === 'utf-16le' || enc === 'utf-16be') {
+      var le = enc === 'utf-16le', parts = [], chunk = [];
+      for (var j = 0; j + 1 < body.length; j += 2) { chunk.push(le ? body[j] | (body[j + 1] << 8) : (body[j] << 8) | body[j + 1]); if (chunk.length >= 8192) { parts.push(String.fromCharCode.apply(null, chunk)); chunk = []; } }
+      parts.push(String.fromCharCode.apply(null, chunk)); text = parts.join('');
+    } else if (enc === 'utf-8') {
+      text = typeof TextDecoder !== 'undefined' ? new TextDecoder('utf-8').decode(body) : decodeURIComponent(escape(binStr(body)));
+    } else {
+      var out = []; for (var k = 0; k < body.length; k++) out.push(String.fromCharCode(CP1252[body[k]] || body[k])); text = out.join('');
+    }
+    return { text: text.replace(/^\ufeff/, ''), encoding: enc, bom: start > 0 };
+  }
+  function binStr(b) { var s = ''; for (var i = 0; i < b.length; i += 8192) s += String.fromCharCode.apply(null, b.subarray(i, i + 8192)); return s; }
+  function validUtf8(b) {
+    for (var i = 0; i < b.length; i++) {
+      var c = b[i], n = c < 0x80 ? 0 : (c >> 5) === 6 ? 1 : (c >> 4) === 14 ? 2 : (c >> 3) === 30 ? 3 : -1;
+      if (n < 0) return false;
+      for (var k = 1; k <= n; k++) { if (i + k >= b.length) return true; if ((b[i + k] >> 6) !== 2) return false; }
+      i += n;
+    }
+    return true;
+  }
+  var ENC_LABEL = { 'utf-8': 'UTF-8', 'utf-16le': 'UTF-16 LE', 'utf-16be': 'UTF-16 BE', 'windows-1252': 'Windows-1252' };
+  // bytes -> { kind: 'sheet' | 'text' | 'pdf' | 'image', format, sheets: [{ name, rows }], text, encoding }
+  // XLSX (SheetJS) is passed in so this stays usable from Node tests; without it workbooks cannot be read.
+  function readImportBytes(bytes, XLSX) {
+    var b = toBytes(bytes), fmt = sniffFormat(b);
+    if (fmt === 'pdf' || fmt === 'image') return { kind: fmt, format: fmt.toUpperCase() };
+    if (fmt === 'zip' || fmt === 'xls' || fmt === 'html') {
+      if (!XLSX) throw new Error('Spreadsheet reader not loaded');
+      var wb = fmt === 'html' ? XLSX.read(decodeText(b).text, { type: 'string', cellDates: false }) : XLSX.read(b, { type: 'array', cellDates: false });
+      var sheets = wb.SheetNames.map(function (nm) { return { name: nm, rows: XLSX.utils.sheet_to_json(wb.Sheets[nm], { header: 1, raw: true, defval: '' }) }; });
+      return { kind: 'sheet', format: fmt === 'zip' ? 'Excel (xlsx)' : fmt === 'xls' ? 'Excel 97-2003 (xls)' : 'Excel HTML table', sheets: sheets };
+    }
+    var dec = decodeText(b), text = dec.text, delim = detectDelimiter(unwrapQuotedLines(text, ',')) || detectDelimiter(text);
+    var label = (delim === '\t' ? 'TSV' : delim ? 'CSV' : 'Text') + ' · ' + ENC_LABEL[dec.encoding] + (dec.bom ? ' (BOM)' : '');
+    if (delim) return { kind: 'sheet', format: label, sheets: [{ name: delim === '\t' ? 'TSV' : 'CSV', rows: parseCSV(text, delim) }], text: text, encoding: dec.encoding, delimiter: delim };
+    return { kind: 'text', format: label, text: text, encoding: dec.encoding };
+  }
+  // the sheet that gives the most holdings
+  function bestSheet(sheets) {
+    var best = null;
+    (sheets || []).forEach(function (s) { var t = tableAuto(s.rows); t.sheet = s; if (!best || t.drafts.length > best.drafts.length) best = t; });
+    return best;
+  }
   function detectDelimiter(text) {
     var lines = String(text).split(/\r?\n/).filter(function (l) { return l.trim(); }).slice(0, 10);
     var cands = ['\t', ',', ';', '|'], best = null, bestScore = 0;
@@ -565,8 +1007,20 @@
     return bestScore >= 1 ? best : null;
   }
 
+  // 2.14.8: some exports wrap every whole line in quotes ("AADHARHFC,47,315,..."): when most lines are one quoted
+  // field that holds the delimiter, the outer quotes are removed so each line splits into its columns.
+  function unwrapQuotedLines(text, delim) {
+    var lines = String(text).split(/\r\n|\r|\n/), filled = lines.filter(function (l) { return l.trim(); });
+    if (!filled.length) return String(text);
+    var re = /^\s*"((?:[^"]|"")*)"\s*$/;
+    var hits = filled.filter(function (l) { var m = l.match(re); return m && m[1].indexOf(delim) >= 0; }).length;
+    if (hits < Math.max(1, Math.ceil(filled.length * 0.8))) return String(text);
+    return lines.map(function (l) { var m = l.match(re); return m ? m[1].replace(/""/g, '"') : l; }).join('\n');
+  }
+
   function parseCSV(text, delim) {
     delim = delim || detectDelimiter(text) || ',';
+    text = unwrapQuotedLines(String(text).replace(/^\ufeff/, ''), delim);
     var rows = [], row = [], cur = '', q = false, s = String(text);
     for (var i = 0; i < s.length; i++) {
       var ch = s[i];
@@ -588,31 +1042,44 @@
   }
 
   var FIELD_ALIASES = {
-    symbol: ['symbol', 'nse code', 'stock code', 'security code', 'scrip id', 'trading symbol', 'tradingsymbol', 'scrip', 'scrip code', 'ticker', 'stock symbol', 'nse symbol', 'bse code', 'instrument', 'stock'],
+    symbol: ['symbol', 'nse code', 'scrip symbol', 'stock symbol', 'trading code', 'security symbol', 'stock code', 'security code', 'scrip id', 'trading symbol', 'tradingsymbol', 'scrip', 'scrip code', 'ticker', 'stock symbol', 'nse symbol', 'instrument', 'stock'],
     name: ['name', 'scrip name', 'scrip description', 'security description', 'instrument name', 'company', 'company name', 'security', 'security name', 'stock name', 'scheme', 'scheme name', 'fund', 'fund name', 'description', 'isin description', 'particulars'],
     isin: ['isin', 'isin code', 'isin no', 'isin number'],
+    // 2.16.2: AMFI scheme code column prices a fund by its exact plan / option (no name search)
+    schemeCode: ['scheme code', 'amfi code', 'amfi scheme code', 'amfi', 'schemecode', 'mf scheme code'],
+    bseCode: ['bse code', 'bse scrip code', 'bse scrip id'],
+    folio: ['folio', 'folio no', 'folio no.', 'folio number', 'folio num', 'folio id', 'account folio'],
     qty: ['qty', 'quantity', 'current qty', 'quantity held', 'holding qty', 'net balance', 'closing balance', 'closing qty', 'total quantity', 'settled qty', 'dp qty', 'demat qty', 'qty.', 'shares', 'no of shares', 'no. of shares', 'units', 'balance', 'current bal', 'free bal', 'holding', 'holdings', 'quantity available', 'total qty', 'net qty', 'available qty', 'balance units', 'closing balance'],
-    avg: ['avg rate', 'avg. rate', 'average rate', 'purchase rate', 'wap', 'weighted avg', 'weighted average price', 'cost rate', 'holding price', 'avg', 'avg.', 'avg cost', 'avg. cost', 'average cost', 'avg price', 'avg. price', 'avg.price', 'average price', 'buy price', 'buy avg', 'buy avg.', 'cost price', 'purchase price', 'avg buy price', 'average buy price', 'buy rate', 'rate', 'avg rate', 'average'],
-    invested: ['invested', 'invested value', 'invested amount', 'investment', 'buy value', 'cost value', 'total cost', 'purchase value', 'cost', 'amount invested', 'amount'],
-    ltp: ['market rate', 'closing rate', 'mkt rate', 'current rate', 'last traded price', 'previous close', 'ltp', 'cmp', 'current price', 'close', 'close price', 'closing price', 'market price', 'last price', 'nav', 'price'],
-    value: ['holding value', 'total value', 'market val', 'value at cmp', 'current value', 'market value', 'cur. val', 'present value', 'value', 'valuation', 'mkt value'],
+    avg: ['avg rate', 'avg. rate', 'average rate', 'purchase rate', 'wap', 'weighted avg', 'weighted average price', 'cost rate', 'holding price', 'avg', 'avg.', 'avg cost', 'avg. cost', 'average cost', 'avg price', 'avg. price', 'average price', 'buy price', 'buy avg', 'buy avg.', 'cost price', 'purchase price', 'avg buy price', 'average buy price', 'buy rate', 'rate', 'avg rate', 'average', 'avg cost price', 'average cost price', 'average purchase price', 'avg purchase price', 'buy average', 'avg buy rate', 'average buy rate'],
+    invested: ['invested', 'invested value', 'invested amount', 'investment', 'buy value', 'cost value', 'total cost', 'purchase value', 'cost', 'amount invested', 'amount', 'invested amt', 'investment value', 'total investment', 'buy amount', 'holding cost'],
+    ltp: ['market rate', 'closing rate', 'mkt rate', 'current rate', 'last traded price', 'previous close', 'ltp', 'cmp', 'current price', 'close', 'close price', 'closing price', 'market price', 'last price', 'nav', 'price', 'current market price', 'last trade price', 'last traded rate'],
+    value: ['holding value', 'total value', 'market val', 'value at cmp', 'current value', 'market value', 'cur. val', 'present value', 'value', 'valuation', 'mkt value', 'closing value', 'current market value', 'value at ltp', 'present market value'],
     exchange: ['exchange', 'exch', 'exch.', 'segment'],
-    date: ['date', 'acquisition date', 'allotment date', 'buy date', 'purchase date', 'trade date', 'investment date'],
+    date: ['date', 'date of purchase', 'acquisition date', 'allotment date', 'buy date', 'purchase date', 'trade date', 'investment date'],
+    statementUnrealisedPnl: ['unrealised pnl', 'unrealized pnl', 'unrealised p&l', 'unrealized p&l', 'unrealised profit', 'unrealized profit', 'unrealised profit/loss', 'unrealized profit/loss', 'unrealised gain/loss', 'unrealized gain/loss', 'p&l', 'pnl', 'profit & loss', 'profit/loss', 'profit loss', 'gain/loss', 'gain loss', 'overall p&l', 'notional p&l', 'unrealised', 'unrealized'],
+    realizedPnl: ['realised pnl', 'realized pnl', 'realised p&l', 'realized p&l', 'realised profit', 'realized profit', 'realised profit/loss', 'realized profit/loss', 'realised gain/loss', 'realized gain/loss'],
     member: ['member', 'owner', 'holder', 'account', 'family member', 'name of holder'],
     position: ['position', 'side', 'type', 'buy/sell', 'long/short']
   };
 
-  function normHeader(h) { return String(h || '').toLowerCase().replace(/[_\-]+/g, ' ').replace(/\s+/g, ' ').replace(/[()₹:]/g, '').replace(/\brs\b/g, '').trim(); }
+  function normHeader(h) { return String(h || '').replace(/^\ufeff/, '').toLowerCase().replace(/[_\-]+/g, ' ').replace(/\s+/g, ' ').replace(/[()₹:]/g, '').replace(/\brs\b/g, '').trim(); }
+  // 2.14.8: fuzzy form for matching: any punctuation except '&' is a space ("Avg.Price " = "avg price", "Profit / Loss" = "profit loss")
+  function fuzzHeader(h) { return normHeader(h).replace(/[^a-z0-9&]+/g, ' ').replace(/\s+/g, ' ').trim(); }
 
   var IGNORE_HEADERS = /^(value date|valuation date|report date|freeze qty|frozen qty|locked qty|lock in qty|pledge qty|pledged qty|remat qty|demat pending|earmarked qty|lien qty|sr no|sr|s no|no)$/;
+  // percentage / day-change columns ("% change over prev close", "Unrealized Profit / Loss %", "Day's P&L") are never a holding field
+  var IGNORE_FUZZY = /^(change|chg)\b|^net (change|chg)\b|\bchange over\b|\b(day|days|day s|today|todays|today s|daily|prev|previous)\b.*\b(change|chg|p&l|pnl|gain|profit|loss|return)\b/;
   function mapHeader(h) {
-    var n = normHeader(h);
-    if (!n || IGNORE_HEADERS.test(n)) return null;
+    var raw = String(h === null || h === undefined ? '' : h);
+    var n = normHeader(raw), z = fuzzHeader(raw);
+    if (!n || IGNORE_HEADERS.test(n) || IGNORE_HEADERS.test(z)) return null;
+    if (/%/.test(raw) || /\b(percent|pct)\b/.test(z) || IGNORE_FUZZY.test(z)) return null;
     var best = null, bestLen = 0;
     Object.keys(FIELD_ALIASES).forEach(function (f) {
       FIELD_ALIASES[f].forEach(function (a) {
-        if (n === a) { if (a.length + 100 > bestLen) { best = f; bestLen = a.length + 100; } }
-        else if ((' ' + n + ' ').indexOf(' ' + a + ' ') >= 0 && a.length > bestLen) { best = f; bestLen = a.length; }
+        var az = fuzzHeader(a);
+        if (n === a || z === az) { if (a.length + 100 > bestLen) { best = f; bestLen = a.length + 100; } }
+        else if (((' ' + n + ' ').indexOf(' ' + a + ' ') >= 0 || (' ' + z + ' ').indexOf(' ' + az + ' ') >= 0) && a.length > bestLen) { best = f; bestLen = a.length; }
       });
     });
     return best;
@@ -666,12 +1133,17 @@
         else if (!m.asOn && /(report date|as on|statement date|holding date|date till)/.test(k)) m.asOn = v;
       }
     }
-    return m;
+    var flat = []; for (var fi = 0; fi < lim; fi++) flat.push((rows[fi] || []).join('  '));
+    return dematMeta(mergeAccount(m, accountDetails(flat.join('\n'))), flat.join('\n'));
   }
   function textMeta(text) {
     var t = String(text || '').slice(0, 8000), m = {};
-    var pan = t.match(/\bPAN\s*(no\.?|number)?\s*[:\-]?\s*([A-Z]{5}\d{4}[A-Z])\b/i) || t.match(/\b([A-Z]{5}\d{4}[A-Z])\b/); if (pan) m.pan = (pan[2] || pan[1]).toUpperCase();
-    var nm = t.match(/(?:client\s*name|account\s*name|name\s*of\s*(?:the\s*)?holder|first\s*holder|investor\s*name|\bname)\s*[:\-]\s*([A-Za-z][A-Za-z .]{2,50})/i); if (nm) m.holder = nm[1].trim();
+    // 2.14.1: the DP / broker's own letterhead ("I.T. Pan : AAACR4143C, CIN : ...") is not the account holder's PAN
+    var tp = t.split(/\r?\n/).filter(function (l) { return !/\bCIN\b|\bGSTIN\b|I\.\s*T\.\s*PAN/i.test(l); }).join('\n');
+    var pan = tp.match(/\bPAN\s*(no\.?|number)?\s*[:\-]?\s*([A-Z]{5}\d{4}[A-Z])\b/i) || tp.match(/\b([A-Z]{5}\d{4}[A-Z])\b/); if (pan) m.pan = (pan[2] || pan[1]).toUpperCase();
+    var nm = t.match(/(?:client\s*name|account\s*name|name\s*of\s*(?:the\s*)?holder|first\s*holder|investor\s*name|\bname)\s*[:\-]\s*([A-Za-z][A-Za-z .]{2,50})/i) ||
+      t.match(/(?:client\s*name|account\s*holder(?:\s*name)?|name\s*of\s*(?:the\s*)?holder|first\s*holder(?:\s*name)?|investor\s*name)[ \t]{2,}([A-Za-z][A-Za-z .]{2,50})/i);
+    if (nm) m.holder = nm[1].split(/\s{2,}/)[0].trim();
     var ci = t.match(/(?:ucc|client\s*(?:id|code))\s*[:\-]?\s*([A-Z0-9]{4,16})/i); if (ci) m.clientId = ci[1];
     var bo = t.match(/(?:bo\s*id|boid|dp\s*id|client\s*id)\s*[:\-]?\s*(\d{8,16}|IN\d{6}\s*\d{8})/i); if (bo) m.boid = bo[1];
     var dt = t.match(/(?:as\s*on|report\s*(?:generated\s*)?date(?:\s*till)?|statement\s*date|holding\s*as\s*of)\s*[:\-]?\s*(\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{2,4})/i); if (dt) m.asOn = dt[1];
@@ -684,13 +1156,15 @@
       }
       if (!m.clientId) { var cc = t.match(/^\s*([A-Z]{1,3}\d{4,8})\s+\S+@\S+/m); if (cc) m.clientId = cc[1]; }
     }
-    return m;
+    return dematMeta(mergeAccount(m, accountDetails(t)), text);
   }
 
   var ISIN_RE = /\b(IN[EF][A-Z0-9]{8}\d)\b/;
 
   function guessType(r) {
     var t = (r.name || '') + ' ' + (r.symbol || '');
+    // 2.14.1: ETFs / BeES have INF ISINs but are exchange-listed shares
+    if (/\b(etf|bees)\b/i.test(r.name || '') && !/\b(fund of funds?|fof)\b/i.test(t)) return 'stock';
     if (/^INF/.test(r.isin || '') || /\b(fund|scheme|plan|growth|idcw|dividend option|direct|regular)\b/i.test(t)) return 'mf';
     return 'stock';
   }
@@ -708,33 +1182,43 @@
       var row = rows[i] || [], r = {};
       Object.keys(mapping).forEach(function (ci) { var f = mapping[ci]; if (f && r[f] === undefined) r[f] = row[ci]; });
       var qty = num(r.qty);
-      var label = String(r.symbol || r.name || '').trim();
+      var label = String(r.symbol || r.name || r.bseCode || r.isin || '').trim();
       if (!label || isNaN(qty) || qty === 0) continue;
-      if (/^(total|grand total|sub ?total|net)/i.test(label)) continue;
+      if (/^(total|grand total|sub ?total|net)\b/i.test(label)) continue;
       var avg = num(r.avg), inv = num(r.invested), ltp = num(r.ltp), val = num(r.value);
       if (isNaN(avg) && !isNaN(inv) && qty) avg = inv / qty;
       var d = {
-        symbol: r.symbol ? cleanSymbol(r.symbol) : '',
+        symbol: r.symbol ? cleanSymbol(r.symbol) : (r.bseCode ? cleanSymbol(r.bseCode) : ''),
         name: r.name ? String(r.name).trim() : '',
         isin: r.isin ? String(r.isin).trim() : ((label.match(ISIN_RE) || [])[1] || ''),
+        bseCode: r.bseCode ? cleanSymbol(r.bseCode) : (/^\d{6}$/.test(cleanSymbol(r.symbol)) ? cleanSymbol(r.symbol) : ''),
         qty: Math.abs(qty),
         avgPrice: isNaN(avg) ? 0 : avg,
         invested: !isNaN(inv) ? inv : (isNaN(avg) ? 0 : avg * Math.abs(qty)),
         ltp: isNaN(ltp) ? null : ltp,
-        exchange: /bse/i.test(String(r.exchange || '')) ? 'BSE' : 'NSE',
+        exchange: /bse/i.test(String(r.exchange || '')) || r.bseCode || /^\d{6}$/.test(cleanSymbol(r.symbol)) ? 'BSE' : 'NSE',
         date: r.date ? isoDate(r.date) : '',
+        statementUnrealisedPnl: num(r.statementUnrealisedPnl),
+        realizedPnl: num(r.realizedPnl),
         position: (/short|sell/i.test(String(r.position || '')) || qty < 0) ? 'short' : 'long',
-        memberName: r.member ? String(r.member).trim() : ''
+        memberName: r.member ? String(r.member).trim() : '',
+        folio: r.folio !== undefined && r.folio !== null ? String(r.folio).replace(/\.0+$/, '').trim() : '',
+        schemeCode: /^\d{5,6}$/.test(String(r.schemeCode === undefined || r.schemeCode === null ? '' : r.schemeCode).replace(/\.0+$/, '').trim()) ? String(r.schemeCode).replace(/\.0+$/, '').trim() : ''
       };
       if (d.symbol && (/\s/.test(d.symbol) || d.symbol.length > 20)) { if (!d.name) d.name = cleanSecName(r.symbol); d.symbol = ''; }
       if (d.name) d.name = cleanSecName(d.name) || d.name;
       if (!d.symbol && d.name && /^[A-Z0-9&\-]{2,20}$/.test(d.name.trim())) d.symbol = d.name.trim();
-      d.type = guessType(d);
+      d.type = d.schemeCode ? 'mf' : guessType(d);
+      if (!d.schemeCode) delete d.schemeCode;
       if (isNaN(val)) val = null;
       d.value = val;
+      // 2.14.8: the statement's own numbers agree (qty x avg = invested, or qty x LTP = market value): a real holding
+      // even when its code is not found online (delisted / suspended shares with LTP 0 such as DELHAN)
+      var aq = Math.abs(qty), near = function (a, b) { return isFinite(a) && isFinite(b) && b !== 0 && Math.abs(a - b) <= Math.max(1, Math.abs(b) * 0.01); };
+      if (near(aq * avg, inv) || near(aq * ltp, val) || (ltp === 0 && (avg > 0 || inv > 0))) d.verified = true;
       out.push(d);
     }
-    return out;
+    return fixMf(out);
   }
 
   function tableAuto(rows) {
@@ -774,9 +1258,169 @@
     return out;
   }
 
+  // 2.14.3: broker "Client Holding Report" (Mehta Equities and similar back-office reports):
+  //   Scrip Name | Buy Qty | Avg Price | Buy Value | CMP | Current Value | Profit & Loss | Net Change%
+  // Only rows inside the table (after the header, before "Total") whose numbers check out (qty x CMP = current value)
+  // become holdings. The letterhead (address, Board / Fax phone numbers), client name / code lines and totals never do.
+  function looksLikeClientHoldingReport(text) {
+    return /scrip\s*name/i.test(text) && /\b(buy|net|hold(ing)?|total)?\s*qty\b|\bquantity\b/i.test(text) && /\bcmp\b|current\s*value|market\s*value|closing\s*price/i.test(text);
+  }
+  function parseClientHoldingReport(text) {
+    var lines = String(text || '').split(/\r?\n/), out = [], on = false, seen = {};
+    var NUMT = /^-?\d[\d,]*(\.\d+)?$/;
+    function ok(q, r, v) { return q > 0 && r >= 0 && v >= 0 && Math.abs(q * r - v) <= Math.max(1, 0.01 * v); }
+    lines.forEach(function (raw) {
+      var line = raw.replace(/\u00a0/g, ' ').replace(/[|\t]+/g, ' ').replace(/\s+/g, ' ').trim();
+      if (!line) return;
+      if (/scrip\s*name/i.test(line) && /qty|quantity/i.test(line) && /\bcmp\b|current\s*value|market\s*value|closing/i.test(line)) { on = true; return; }
+      if (!on) return;
+      if (/^(grand\s*)?total\b/i.test(line)) { on = false; return; }
+      if (/client\s*(name|code)|branch\s*code|^page\b|run\s*date/i.test(line)) return;
+      var toks = line.split(' '), end = toks.length, start = end;
+      while (start > 0 && NUMT.test(toks[start - 1])) start--;
+      if (end - start < 4) return;
+      var hit = null;
+      // a name that ends in a number ("NETWORK 18") can lend its last token to the numeric run: try a few starts
+      for (var s0 = start; s0 <= Math.min(start + 2, end - 3) && !hit; s0++) {
+        var n = toks.slice(s0).map(num), q = n[0];
+        if (!(q > 0) || toks.slice(0, s0).join(' ').search(/[A-Za-z]/) < 0) continue;
+        var cmpI = -1, avgI = -1, i;
+        // CMP / current value: the last pair with qty x CMP = value (both > 0); avg / buy value: an earlier matching pair (may be 0 / 0)
+        for (i = 1; i < n.length - 1; i++) if (n[i] > 0 && n[i + 1] > 0 && ok(q, n[i], n[i + 1])) cmpI = i;
+        if (cmpI < 0) continue;
+        for (i = 1; i < cmpI - 1; i++) if (ok(q, n[i], n[i + 1])) { avgI = i; break; }
+        hit = { s0: s0, q: q, avg: avgI >= 0 ? n[avgI] : 0, inv: avgI >= 0 ? n[avgI + 1] : 0, cmp: n[cmpI], val: n[cmpI + 1] };
+      }
+      if (!hit) return;
+      var label = toks.slice(0, hit.s0).join(' ').replace(/\s+-?\s*EQ\b.*$/i, '').trim();
+      var isin = (label.match(ISIN_RE) || [])[1] || '';
+      if (isin) label = label.replace(isin, ' ').replace(/\s+/g, ' ').trim();
+      var name = cleanSecName(label) || label;
+      var key = (isin || label).toUpperCase(); if (seen[key]) return; seen[key] = 1;
+      var avg = hit.avg > 0 ? hit.avg : 0, inv = hit.inv > 0.5 ? hit.inv : (avg ? avg * hit.q : 0);
+      if (avg && inv && Math.abs(avg * hit.q - inv) > Math.max(1, 0.01 * inv)) avg = +(inv / hit.q).toFixed(4);
+      var d = { symbol: '', name: name, isin: isin, qty: hit.q, avgPrice: avg, invested: avg ? inv : 0, ltp: hit.cmp > 0 ? hit.cmp : null,
+        value: hit.val, exchange: 'NSE', date: '', position: 'long', memberName: '', verified: true };
+      d.type = guessType(d);
+      out.push(d);
+    });
+    return out;
+  }
+
+  // 2.14.3: online check of an imported row. cands = [{symbol, yahoo, name}], prices = {yahoo: live price}.
+  // With a statement price (ltp), the candidate whose live price is closest and within 25% wins (INDIAN RAILWAY at 82
+  // is IRFC, not IRCTC at 447). Returns {pick, status}: 'ok' (price matches), 'name' (found, no price to compare),
+  // 'price' (found by name but no candidate's price is near the statement's), 'none' (not listed online).
+  function pickByPrice(cands, prices, ltp) {
+    cands = (cands || []).filter(function (c) { return c && c.yahoo; });
+    if (!cands.length) return { pick: null, status: 'none' };
+    if (!(ltp > 0)) { var first = cands.filter(function (c) { return /\.NS$/.test(c.yahoo); })[0] || cands[0]; return { pick: first, status: 'name' }; }
+    var best = null, bestGap = Infinity;
+    cands.forEach(function (c, i) {
+      var p = (prices || {})[c.yahoo]; if (!(p > 0)) return;
+      var gap = Math.abs(p - ltp) / ltp + (/\.NS$/.test(c.yahoo) ? 0 : 0.001) + i * 0.0001;
+      if (gap < bestGap) { bestGap = gap; best = c; }
+    });
+    // the same company's NSE line wins over its BSE line when their prices are close
+    if (best && /\.BO$/.test(best.yahoo)) {
+      var ns = cands.filter(function (c) { return c.symbol === best.symbol && /\.NS$/.test(c.yahoo) && prices[c.yahoo] > 0; })[0];
+      if (ns && Math.abs(prices[ns.yahoo] - ltp) / ltp <= bestGap + 0.03) { best = ns; bestGap = Math.abs(prices[ns.yahoo] - ltp) / ltp; }
+    }
+    if (best && bestGap <= 0.25) return { pick: best, status: 'ok', gap: bestGap };
+    return { pick: null, status: 'price' };
+  }
+
+  // 2.14.1: DP / depository "Holding Statement" PDFs (CDSL / NSDL, any DP or broker). Only rows anchored by a valid
+  // ISIN (2 letters + 9 alphanumerics + Luhn check digit) followed by Quantity, Rate and Value (qty x rate = value)
+  // become holdings. Address, contact, header (Type / Category / Branch...), Total / Grand Total, notes and page
+  // footers are never holdings. Pledge / lock-in / earmarked balances are still owned: they are added to the same
+  // ISIN's quantity (pledged qty kept in d.pledged, note "includes pledged") instead of making duplicate rows.
+  var ISIN_ANY_RE = /\b([A-Z]{2}[A-Z0-9]{9}\d)\b/g;
+  function isinCheck(s) {
+    s = String(s || '').toUpperCase();
+    if (!/^[A-Z]{2}[A-Z0-9]{9}\d$/.test(s)) return false;
+    var digits = s.replace(/[A-Z]/g, function (c) { return String(c.charCodeAt(0) - 55); }), sum = 0;
+    for (var i = digits.length - 1, k = 0; i >= 0; i--, k++) { var d = +digits.charAt(i); if (k % 2 === 1) { d *= 2; if (d > 9) d -= 9; } sum += d; }
+    return sum % 10 === 0;
+  }
+  function looksLikeHoldingStatement(text) {
+    var t = String(text || '');
+    if (/consolidated\s+account\s+statement|\bfolio\s*(no|number)?\b/i.test(t)) return false;
+    return /holding\s*statement|statement\s*of\s*holdings?|holdings?\s*as\s*(on|of)|free\s*bal(ance)?|pledge[d]?\s*bal(ance)?|beneficiary|\bbo\s*id\b|\bdp\s*id\b|demat\s*holding/i.test(t);
+  }
+  function parseDematStatement(text) {
+    var lines = String(text || '').split(/\r?\n/), out = [], byIsin = {}, section = 'free';
+    var NUM_TOKEN = /^-?\d[\d,]*(\.\d+)?$/;
+    lines.forEach(function (raw) {
+      var line = raw.replace(/\u00a0/g, ' ').replace(/[|\t]+/g, ' ').replace(/\s+/g, ' ').trim();
+      if (!line) return;
+      var isin = '', mm, re = new RegExp(ISIN_ANY_RE.source, 'g');
+      while ((mm = re.exec(line))) { if (isinCheck(mm[1])) { isin = mm[1]; break; } }
+      if (!isin) {
+        // section headings: "Holding Description  Pledge Balance", "Free Balance", "Lock-in Balance"...
+        if (/^(total|grand\s*total|sub\s*total)\b/i.test(line)) return;
+        // a column header naming several balances ("Free Bal  Pledge Bal  Lock-in") is not a section heading
+        if (/\bfree\b/i.test(line) && /\bpledge/i.test(line)) return;
+        if (/\bpledge[de]?\b|\bpledgee\b/i.test(line) && line.length < 80) section = 'pledged';
+        else if (/\b(lock\s*-?\s*in|locked)\b/i.test(line) && line.length < 80) section = 'locked';
+        else if (/\bearmark(ed)?\b/i.test(line) && line.length < 80) section = 'earmarked';
+        else if (/\bfree\s*bal(ance)?\b|\bfree\b\s*$/i.test(line) && line.length < 80) section = 'free';
+        return;
+      }
+      var at = line.indexOf(isin), before = line.slice(0, at).trim(), after = line.slice(at + isin.length).trim();
+      var toks = after.split(' ');
+      // the rightmost run "qty rate value" with qty x rate = value (1% / Re 1 tolerance)
+      var hit = -1;
+      for (var i = toks.length - 3; i >= 0; i--) {
+        if (!NUM_TOKEN.test(toks[i]) || !NUM_TOKEN.test(toks[i + 1]) || !NUM_TOKEN.test(toks[i + 2])) continue;
+        var q = num(toks[i]), r = num(toks[i + 1]), v = num(toks[i + 2]);
+        if (q > 0 && r >= 0 && v >= 0 && Math.abs(q * r - v) <= Math.max(1, 0.01 * v)) { hit = i; break; }
+      }
+      if (hit < 0) return;
+      var qty = num(toks[hit]), rate = num(toks[hit + 1]), value = num(toks[hit + 2]);
+      var nameToks = toks.slice(0, hit);
+      // a settlement id between the name and the quantity (long pure number) is not part of the name
+      while (nameToks.length && /^\d{7,}$/.test(nameToks[nameToks.length - 1])) nameToks.pop();
+      var name = nameToks.join(' ').replace(/^[\s|:\-]+|[\s|:]+$/g, '').trim();
+      if (!/[A-Za-z]/.test(name)) name = before.replace(/^\d+\s*[.)]?\s*/, '').replace(/[|:]+/g, ' ').trim();
+      if (!/[A-Za-z]/.test(name)) name = '';
+      var d = byIsin[isin];
+      if (d) {
+        d.qty = +(d.qty + qty).toFixed(6);
+        d.value = +((d.value || 0) + value).toFixed(2);
+        if (section !== 'free') { d[section === 'pledged' ? 'pledged' : section] = +((d[section === 'pledged' ? 'pledged' : section] || 0) + qty).toFixed(6); }
+        if (!d.name && name) d.name = cleanSecName(name) || name;
+        if (!(d.ltp > 0) && rate > 0) d.ltp = rate;
+        if (d.ltp > 0 && Math.abs(d.ltp * d.qty - d.value) > Math.max(1, 0.01 * d.value) && d.qty > 0) d.ltp = +(d.value / d.qty).toFixed(4);
+      } else {
+        d = { symbol: isin, name: name ? (cleanSecName(name) || name) : '', isin: isin, qty: qty, avgPrice: 0, invested: 0,
+          ltp: rate > 0 ? rate : null, value: value, exchange: 'NSE', date: '', position: 'long', memberName: '', pledged: 0, verified: true };
+        if (section === 'pledged') d.pledged = qty; else if (section !== 'free') d[section] = qty;
+        // ETFs / BeES (INF ISIN) are exchange-listed shares; other INF holdings are fund units
+        d.type = guessType(d);
+        if (d.type === 'mf') d.symbol = '';
+        byIsin[isin] = d; out.push(d);
+      }
+    });
+    out.forEach(function (d) {
+      var parts = [];
+      if (d.pledged) parts.push('pledged'); if (d.locked) parts.push('lock-in'); if (d.earmarked) parts.push('earmarked');
+      if (parts.length) d.notes = 'includes ' + parts.join(', ') + (d.pledged ? ' (' + d.pledged + ')' : '');
+    });
+    return out;
+  }
+
+  var LETTERHEAD = /\+91|\b(board|fax|tel|telephone|phone|mobile|mob|e-?mail|website|web\s*site|cin|gstin|address|pin\s*code|pincode)\b\s*(no\.?)?\s*[:.\-]|\bwww\.|\b[\w.]+@[\w-]+\.[a-z]{2,}\b|\b(road|marg|nagar|floor|tower|building|lane|chowk|naka|society|apartment|near|opp)\b.*\b(mumbai|delhi|kolkata|chennai|ahmedabad|surat|bengaluru|bangalore|pune|hyderabad|jaipur|pin)\b/i;
   function parsePlainText(text) {
     var hr = parseHoldingReport(text);
     if (hr.length) return hr;
+    // 2.14.3: broker client holding reports (Scrip Name | Buy Qty | Avg Price | ... | CMP | Current Value)
+    if (looksLikeClientHoldingReport(text)) { var cr = parseClientHoldingReport(text), mc0 = MFC(); if (cr.length) { if (mc0) mc0.fixDrafts(cr, MF_MAP); return cr; } }
+    // 2.14.1: DP holding statements: only valid-ISIN security rows (never address / header / total / footer lines)
+    if (looksLikeHoldingStatement(text)) {
+      var ds = parseDematStatement(text), mcd = MFC();
+      if (ds.length) { if (mcd) mcd.fixDrafts(ds, MF_MAP); return ds; }
+    }
     var lines = String(text).split(/\r?\n/);
     // If it looks like a delimited table with a header, use the table parser first.
     var delim = detectDelimiter(text);
@@ -784,11 +1428,16 @@
       var t = tableAuto(parseCSV(text, delim));
       if (t.drafts.length) return t.drafts;
     }
-    var out = [];
+    var out = [], curFolio = '';
     lines.forEach(function (raw) {
       var line = raw.replace(/\u00a0/g, ' ').trim();
       if (!line || line.length > 300) return;
+      // 2.10.0: CAS / RTA statements print 'Folio No: 1234567/89' above (or inside) each scheme's lines
+      var fm = line.match(/\bfolio\s*(?:no\.?|number|#)?\s*[:\-]?\s*([0-9][0-9A-Z]*(?:\s*\/\s*[0-9A-Z]+)?)/i);
+      if (fm) { curFolio = fm[1].replace(/\s+/g, ''); line = line.replace(fm[0], ' ').replace(/\b(PAN|KYC)\b.*$/i, '').trim(); if (!/[A-Za-z]{3}/.test(line) || !/\d/.test(line)) return; }
       if (/^(total|grand total|statement|page \d|summary)/i.test(line)) return;
+      // 2.14.3: letterhead / address / contact lines are never holdings (the broker's office address, "Board: +91 ..." phone numbers)
+      if (LETTERHEAD.test(line)) return;
       var short = /\b(short|sell|sold short)\b/i.test(line);
       var exch = /\bBSE\b/.test(line) ? 'BSE' : 'NSE';
       var isin = (line.match(ISIN_RE) || [])[1] || '';
@@ -834,6 +1483,8 @@
         date: dateM ? isoDate(dateM[0]) : '', position: short ? 'short' : 'long', memberName: ''
       };
       d.type = guessType(d);
+      var mc = MFC(); if (mc) mc.fixDraft(d, MF_MAP);
+      if (d.type === 'mf' && curFolio) d.folio = curFolio;
       out.push(d);
     });
     return out;
@@ -897,7 +1548,7 @@
     ['Zerodha', /zerodha|\bkite\b|\bconsole\b/i, 'demat'],
     ['Groww', /groww/i, 'demat'],
     ['Upstox', /upstox|rksv/i, 'demat'],
-    ['ICICI Direct', /icici\s*(direct|securities|sec|bank)|icicidirect/i, 'demat'],
+    ['ICICI Direct', /icici\s*(direct|securities|sec|bank)|icicidirect|\beq\s?portfolio\b/i, 'demat'],
     ['HDFC Securities', /hdfc\s*sec(urities)?|hdfcsec/i, 'demat'],
     ['Kotak Securities', /kotak\s*(sec(urities)?|neo|bank|mahindra)/i, 'demat'],
     ['Mehta Equities', /mehta\s*equit|mehtagroup|mehta\s*group/i, 'demat'],
@@ -927,28 +1578,9 @@
   function brokerLabels() { return BROKERS.map(function (b) { return b[0]; }).concat(CUSTOM.map(function (c) { return c.name; })).filter(function (v, i, a) { return a.indexOf(v) === i; }); }
   function brokerKind(label) { var b = BROKERS.filter(function (x) { return x[0] === label; })[0]; if (b) return b[2]; var c = CUSTOM.filter(function (x) { return x.name === label; })[0]; return c ? (c.kind || 'demat') : ''; }
   // Which broker / RTA a statement comes from: file name first, then the first part of its text
-  // 2.8.2: ICICI Direct app / web exports are named '<10-digit trading ID>_Eqportfolio.xls' (really a CSV) and carry
-  // the columns 'Symbol, Qty, Avg.Price, LTP, % change over prev close, ..., Realized Profit / Loss'.
-  var ICICI_FILE = /^(\d{8,12})_(eq|mf)?portfolio/i;
-  function iciciExport(fileName, text) {
-    if (ICICI_FILE.test(String(fileName || '').replace(/^.*[\\\/]/, ''))) return true;
-    var t = String(text || '').slice(0, 600).toLowerCase();
-    return /%\s*change over prev(\.|ious)? close/.test(t) && /reali[sz]ed profit\s*\/\s*loss/.test(t);
-  }
-  // facts the file name itself gives: { source, clientId }
-  function fileMeta(fileName) {
-    var m = {}, fn = String(fileName || '').replace(/^.*[\\\/]/, ''), mm = fn.match(ICICI_FILE);
-    if (mm) { m.source = 'ICICI Direct'; m.clientId = mm[1]; }
-    return m;
-  }
-  // family accounts recognised by their trading ID (kept as a hash, the number itself is not stored in the app)
-  var KNOWN_ACCOUNTS = { 'zrkpxf': { holder: 'VIMAL SINGH DUGAR HUF', source: 'ICICI Direct' } };
-  function idHash(id) { var h = 5381, s = String(id || '').replace(/\s+/g, ''); for (var i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0; return h.toString(36); }
-  function knownAccount(id) { return id ? (KNOWN_ACCOUNTS[idHash(id)] || null) : null; }
   function detectSource(fileName, text) {
     var fn = String(fileName || '').replace(/[_\-.]+/g, ' ');
     var i;
-    if (iciciExport(fileName, text)) return 'ICICI Direct';
     for (i = 0; i < BROKERS.length; i++) if (BROKERS[i][1].test(fn)) return BROKERS[i][0];
     for (i = 0; i < CUSTOM.length; i++) if (customRe(CUSTOM[i].name).test(fn)) return CUSTOM[i].name;
     var t = String(text || '').slice(0, 6000);
@@ -959,6 +1591,10 @@
       if (/kfin|karvy/i.test(t)) return 'KFintech';
       if (/\bcams\b/i.test(t)) return 'CAMS';
     }
+    // 2.14.1: the statement's own letterhead (text above the first ISIN row) wins over security names in the table
+    // ("ICICI BANK-EQ" held in a Mehta Equities DP statement is not an ICICI Direct statement)
+    var firstIsin = t.search(/\b[A-Z]{2}[A-Z0-9]{9}\d\b/), head = firstIsin > 0 ? t.slice(0, firstIsin) : '';
+    if (head) for (i = 0; i < BROKERS.length; i++) if (BROKERS[i][0] !== 'Coin (Zerodha)' && BROKERS[i][1].test(head)) return BROKERS[i][0];
     for (i = 0; i < BROKERS.length; i++) if (BROKERS[i][0] !== 'Coin (Zerodha)' && BROKERS[i][1].test(t)) return BROKERS[i][0];
     return '';
   }
@@ -999,6 +1635,349 @@
   }
   function sameSource(a, b) { a = brokerCanon(a); b = brokerCanon(b); return !!a && !!b && normKey(a) === normKey(b); }
 
+  // ---------- 2.11.0: demat account ids (DP ID + Client ID) and the MF broker / platform ----------
+  // NSDL: DP ID "IN" + 6 digits, Client ID 8 digits (BO = IN300214 10234567). CDSL: 16-digit BO ID = DP ID (8) + Client ID (8).
+  function digitsOnly(v) { return String(v || '').replace(/\D/g, ''); }
+  function parseDemat(v) {
+    var s = String(v || '').toUpperCase().replace(/\b(DP\s*ID|CLIENT\s*ID|BO\s*ID|BOID|DEMAT(\s*A\/?C)?)\b/g, ' ').replace(/[:]/g, ' ').trim();
+    if (!s) return null;
+    var n = s.match(/IN\s*[-\/]?\s*(\d{6})\s*[-\/,]?\s*(\d{8})(?!\d)/);
+    if (n) return { depository: 'NSDL', dpId: 'IN' + n[1], clientId: n[2], boId: 'IN' + n[1] + n[2], valid: true };
+    var nd = s.match(/^IN\s*(\d{6})$/); if (nd) return { depository: 'NSDL', dpId: 'IN' + nd[1], clientId: '', boId: '', valid: false };
+    var d = digitsOnly(s);
+    if (d.length === 16 && !/[A-Z]/.test(s)) return { depository: 'CDSL', dpId: d.slice(0, 8), clientId: d.slice(8), boId: d, valid: true };
+    var two = s.match(/^(\d{8})\s*[-\/,\s]\s*(\d{8})$/); if (two) return { depository: 'CDSL', dpId: two[1], clientId: two[2], boId: two[1] + two[2], valid: true };
+    return null;
+  }
+  // DP ID field + Client ID field as typed (either may hold the whole BO ID). Loose: returns a warning, never blocks.
+  function dematFields(dpIn, clIn) {
+    var dp = String(dpIn || '').toUpperCase().replace(/\s+/g, ''), cl = String(clIn || '').replace(/\s+/g, '');
+    var whole = parseDemat(dp) || (!dp ? parseDemat(cl) : null);
+    if (whole && whole.valid && (!cl || cl === whole.clientId || digitsOnly(cl) === whole.boId || cl.toUpperCase() === whole.boId)) return { depository: whole.depository, dpId: whole.dpId, clientId: whole.clientId, boId: whole.boId, valid: true, warn: '' };
+    var out = { depository: '', dpId: dp, clientId: cl, boId: '', valid: false, warn: '' };
+    if (/^IN\d{6}$/.test(dp)) out.depository = 'NSDL'; else if (/^\d{8}$/.test(dp)) out.depository = 'CDSL';
+    if (dp && !out.depository) out.warn = 'DP ID is usually IN + 6 digits (NSDL) or 8 digits (CDSL)';
+    else if (cl && !/^\d{8}$/.test(cl)) out.warn = 'Client ID is usually 8 digits';
+    else if (dp && !cl) out.warn = 'Client ID missing';
+    if (out.depository && /^\d{8}$/.test(cl)) { out.boId = dp + cl; out.valid = true; }
+    return out;
+  }
+  function fmtDemat(o) { if (!o || !o.dpId) return ''; return o.dpId + (o.clientId ? ' ' + o.clientId : ''); }
+  // All demat accounts printed in a statement / CAS text: [{ dpName, depository, dpId, clientId, boId }]
+  function dematFromText(text) {
+    var t = String(text || '').slice(0, 60000), out = [], seen = {}, m;
+    function add(o, at) {
+      if (!o || !o.valid || seen[o.boId]) return; seen[o.boId] = 1;
+      var before = t.slice(Math.max(0, at - 260), at), dn = before.match(/DP\s*Name\s*[:\-]?\s*[A-Za-z][A-Za-z0-9&.,()' \-]{2,70}?(?=\s{2,}|\n|DP\s*ID|$)/gi);
+      if (dn) o.dpName = dn[dn.length - 1].replace(/^DP\s*Name\s*[:\-]?\s*/i, '').trim();
+      out.push(o);
+    }
+    var pair = /DP\s*[-.]?\s*ID\s*[:\-]?\s*(IN\s?\d{6}|\d{8})(?!\d)[\s,;|]*(?:and\s*)?(?:Client\s*[-.]?\s*ID|Cl\.?\s*ID)\s*[:\-]?\s*(\d{8})(?!\d)/gi;
+    while ((m = pair.exec(t))) add(parseDemat(m[1].replace(/\s/g, '') + ' ' + m[2]), m.index);
+    var one = /(?:BO\s*ID|BOID|Beneficiary\s*(?:ID|A\/?c(?:count)?)|Demat\s*(?:A\/?c|Account)(?:\s*No\.?)?|DP\s*ID\s*(?:&|and|\/|-)\s*Client\s*ID)\s*[:\-]?\s*(IN\s?\d{6}\s?[-\/]?\s?\d{8}|\d{16})(?!\d)/gi;
+    while ((m = one.exec(t))) add(parseDemat(m[1]), m.index);
+    var bare = /\b(IN\d{6})\s?(\d{8})\b/g;
+    while ((m = bare.exec(t))) add(parseDemat(m[1] + m[2]), m.index);
+    return out;
+  }
+  // meta from sheetMeta / textMeta: split the BO / DP ids into dpId, dpClientId, depository (boid kept, for matching folders)
+  function dematMeta(m, text) {
+    var list = text ? dematFromText(text) : [];
+    var o = list[0] || null;
+    if (!o && m.boid) {
+      o = parseDemat(m.boid);
+      if (o && !o.valid && o.dpId && /^\d{8}$/.test(String(m.clientId || ''))) o = parseDemat(o.dpId + ' ' + m.clientId);
+      if (!o && /^\d{8}$/.test(digitsOnly(m.boid)) && /^\d{8}$/.test(String(m.clientId || ''))) o = parseDemat(digitsOnly(m.boid) + ' ' + m.clientId);
+    }
+    if (o && o.valid) { m.dpId = o.dpId; m.dpClientId = o.clientId; m.depository = o.depository; m.boid = o.boId; if (o.dpName) m.dpName = o.dpName; if (m.clientId === o.clientId) delete m.clientId; }
+    if (list.length > 1) m.demats = list;
+    return m;
+  }
+  // folders saved before 2.11.0 may only have m.boid (read from a statement): fill the split fields (idempotent)
+  function migrateDemat(st) {
+    var n = 0;
+    (st.members || []).forEach(function (m) {
+      if (m.dpId || !m.boid) return;
+      var o = parseDemat(m.boid); if (o && o.valid) { m.dpId = o.dpId; m.dpClientId = o.clientId; m.depository = o.depository; n++; }
+    });
+    return n;
+  }
+  // ---------- 2.14.2: account details printed on a holding statement ----------
+  // Holder name, BO ID, address (multi-line), phone, email, PAN, holder type, joint holders, nominee, branch, as-on date,
+  // plus the DP / broker name from the letterhead. The letterhead's own PAN / phone / email are never the holder's.
+  var ACC_LABELS = [
+    ['holder', /^(client name|name of (the )?(account |first )?holder|account holder( name)?|holder name|first holder( name)?|sole( \/ first)? holder( name)?|investor name|customer name|account name|beneficiary name|name)$/],
+    ['boid', /^(client bo id|bo id|boid|beneficiary (id|a \/ ?c( no)?|account( no)?)|demat (a \/ ?c|account)( no| number)?|dp id client id|dp id (and|&) client id|dp id \/ client id)$/],
+    ['dpId', /^dp id$/], ['clientIdAny', /^client id$/],
+    ['asOn', /^(holding(s)? as on|as on|as on date|statement date|holding(s)? as of|report date)$/],
+    ['address', /^(address|correspondence address|address of (the )?first holder|permanent address|holder address|registered address)$/],
+    ['holderType', /^(type|client type|holder type|bo type|beneficiary type|investor type|account type)$/],
+    ['subType', /^(sub type|bo sub type|client sub type)$/],
+    ['accountStatus', /^(client status|account status|bo status)$/],
+    ['ucc', /^(ld code|ucc|ucc code|client code|trading code|unique client code|trading account( no)?)$/],
+    ['category', /^(category|bo category|client category)$/],
+    ['secondHolder', /^(second holder( name)?|2nd holder( name)?|joint holder 1|joint holder( name)?)$/],
+    ['thirdHolder', /^(third holder( name)?|3rd holder( name)?|joint holder 2)$/],
+    ['branch', /^(branch|branch name|branch code)$/],
+    ['phone', /^(tel|tel no|telephone|telephone no|phone|phone no|mobile|mobile no|mobile number|contact no|contact number)$/],
+    ['email', /^(email|e mail|email id|e mail id)$/],
+    ['pan', /^(pan|pan no|pan number|first holder pan|pan of (the )?first holder|holder pan)$/],
+    ['nominee', /^(nominee register(ed)? status|nominee registered|nominee status|nomination( status)?|nominee( name)?)$/],
+    ['dpName', /^(dp name|depository participant|participant name|dp \/ broker|broker name|dp)$/],
+    ['ignore', /^(family|ld|run date|run time|page no)$/]
+  ];
+  function accLabelNorm(s) { return String(s || '').toLowerCase().replace(/[^a-z0-9\/&]+/g, ' ').replace(/\s*\/\s*/g, ' / ').replace(/\s+/g, ' ').trim(); }
+  function accLabel(cell) {
+    var n = accLabelNorm(cell); if (!n || n.length > 40) return '';
+    for (var i = 0; i < ACC_LABELS.length; i++) if (ACC_LABELS[i][1].test(n)) return ACC_LABELS[i][0];
+    return '';
+  }
+  function titleWords(s) {
+    return String(s || '').replace(/\s+/g, ' ').trim().toLowerCase().replace(/(^|[\s\/(\-.&])([a-z])/g, function (a, b, c) { return b + c.toUpperCase(); })
+      .replace(/\b(Huf|Llp|Pan|Bo|Dp|Nsdl|Cdsl|Nri|Ucc)\b/g, function (w) { return w.toUpperCase(); });
+  }
+  var ACC_EMAIL = /[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}/;
+  var ACC_PHONE = /(\+?\d[\d \-]{6,}\d)/;
+  function accountDetails(text) {
+    var lines = String(text || '').slice(0, 12000).split(/\r?\n/).map(function (l) { return l.replace(/\s+$/, ''); });
+    var out = {}, start = -1, i;
+    function cellsOf(l) { return l.split(/\t|\s{2,}/).map(function (c) { return c.trim(); }).filter(Boolean); }
+    function inline(c) {
+      var tel = c.match(/^(tel(?:ephone)?|phone|mobile|contact)\s*(?:no\.?|number)?\s*[:.\-]?\s*(\+?\d[\d \-]{6,}\d)$/i);
+      if (tel) return ['phone', tel[2]];
+      var mm = c.match(/^([A-Za-z][A-Za-z .\/&\-]{1,40}?)\s*(?::|\.(?=\s)|\s-\s)\s*(.+)$/);
+      if (mm) { var lb = accLabel(mm[1]); if (lb) return [lb, mm[2].trim()]; }
+      return null;
+    }
+    for (i = 0; i < Math.min(lines.length, 60); i++) {
+      var c0 = cellsOf(lines[i])[0] || '', lb0 = accLabel(c0) || (inline(c0) || [])[0];
+      if (lb0 === 'holder' || lb0 === 'boid') { start = i; break; }
+      if (/\b[A-Z]{2}[A-Z0-9]{9}\d\b/.test(lines[i]) && i > 3) break;
+    }
+    if (start < 0) return out;
+    // letterhead above the account block: the DP / broker's own name, PAN, phone and e-mail
+    var head = lines.slice(0, start).join('\n'), not = {};
+    (head.match(/\b[A-Z]{5}\d{4}[A-Z]\b/g) || []).forEach(function (p) { not[p] = 1; });
+    (head.match(new RegExp(ACC_EMAIL.source, 'g')) || []).forEach(function (e) { not[e.toLowerCase()] = 1; });
+    (head.match(/\d[\d \-]{6,}\d/g) || []).forEach(function (p) { not[p.replace(/\D/g, '')] = 1; });
+    for (i = 0; i < start && i < 12; i++) {
+      var hl = lines[i].trim();
+      if (hl && !/\d{3,}|@|www\.|https?:/i.test(hl) && hl.length < 80 && /\b(limited|ltd|llp|securities|broking|brokers|capital|equities|stock|shares|finance|financial|investments?|wealth|depository|bank)\b/i.test(hl)) { out.dpName = titleWords(hl.replace(/[,.]+$/, '')).replace(/\bPvt\b/, 'Pvt'); out.dpFromLetterhead = true; break; }
+    }
+    var addr = [], addrOpen = false, end = Math.min(lines.length, start + 40);
+    function set(k, v) {
+      v = String(v === undefined || v === null ? '' : v).replace(/\s+/g, ' ').trim().replace(/^[:\-]\s*/, '');
+      if (k === 'ignore' || k === 'address') return;
+      if (k === 'secondHolder' || k === 'thirdHolder') { if (!(k in out)) out[k] = /^[A-Za-z]/.test(v) ? titleWords(v) : ''; return; }
+      if (!v) return;
+      if (k === 'holder') { if (!out.holder && /^[A-Za-z][A-Za-z .&'()\-]{1,60}$/.test(v)) out.holder = v; return; }
+      if (k === 'boid' || k === 'dpId') { var o = parseDemat(v); if (o && o.valid) { if (!out.boid) out.boid = o.boId; } else if (k === 'dpId' && /^(IN\d{6}|\d{8})$/i.test(v.replace(/\s/g, ''))) out.dpId = v.replace(/\s/g, '').toUpperCase(); return; }
+      if (k === 'clientIdAny') { if (/^\d{8}$/.test(v)) out.dpClientId = v; else if (!out.ucc && /^[A-Z0-9]{3,16}$/i.test(v)) out.ucc = v.toUpperCase(); return; }
+      if (k === 'phone') { var ph = v.match(ACC_PHONE); if (ph && !out.phone && !not[ph[1].replace(/\D/g, '')]) out.phone = ph[1].replace(/[ \-]/g, ''); return; }
+      if (k === 'email') { var em = v.match(ACC_EMAIL); if (em && !out.email && !not[em[0].toLowerCase()]) out.email = em[0]; return; }
+      if (k === 'pan') { var pn = v.toUpperCase().match(/\b[A-Z]{5}\d{4}[A-Z]\b/); if (pn && !out.pan && !not[pn[0]]) out.pan = pn[0]; return; }
+      if (k === 'nominee') {
+        if (/^(yes|y|registered|opted in|available)\b/i.test(v)) out.nominee = 'Yes';
+        else if (/^(no|n|not registered|opted out|nil|none|not available)\b/i.test(v)) out.nominee = 'No';
+        else if (/^[A-Za-z][A-Za-z .]{2,50}$/.test(v)) { out.nominee = 'Yes'; out.nomineeName = titleWords(v); }
+        return;
+      }
+      if (k === 'dpName') { var dpn = v.replace(/\(([^)]*)\)/g, function (a, inner) { var d = inner.match(/\b(CDSL|NSDL)\b.*?\b(IN\d{6}|\d{8})\b/i); if (d && !out.dpId) out.dpId = d[2].toUpperCase(); return ' '; }).replace(/\s+/g, ' ').trim(); if (dpn && (!out.dpName || out.dpFromLetterhead)) { out.dpName = titleWords(dpn); delete out.dpFromLetterhead; } return; }
+      if (k === 'ucc') { if (!out.ucc && /^[A-Z0-9\-\/]{3,20}$/i.test(v)) out.ucc = v.toUpperCase(); return; }
+      if (k === 'holderType') { if (!out.holderType) out.holderType = titleWords(v); return; }
+      if (k === 'asOn') { var dt = v.match(/\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{2,4}|\d{1,2}[\s\-][A-Za-z]{3,9}[\s\-]\d{2,4}/); if (dt && !out.asOn) out.asOn = dt[0]; return; }
+      if (!out[k]) out[k] = k === 'branch' ? v : titleWords(v);
+    }
+    for (i = start; i < end; i++) {
+      var l = lines[i];
+      if (/\b[A-Z]{2}[A-Z0-9]{9}\d\b/.test(l) || /^\s*isin\b/i.test(l)) break;
+      var cells = cellsOf(l); if (!cells.length) continue;
+      for (var j = 0; j < cells.length;) {
+        var c = cells[j], lb = accLabel(c), il = lb ? null : inline(c);
+        if (lb) {
+          var nx = cells[j + 1], nxLabel = nx !== undefined && (accLabel(nx) || (inline(nx) || [])[0]);
+          if (lb === 'address') { addrOpen = true; if (nx !== undefined && !nxLabel) { addr.push(nx); j += 2; } else j += 1; continue; }
+          if (j === 0) addrOpen = false;
+          if (nx !== undefined && !nxLabel) { set(lb, nx); j += 2; } else { set(lb, ''); j += 1; }
+          continue;
+        }
+        if (il) { if (j === 0) addrOpen = false; set(il[0], il[1]); j += 1; continue; }
+        if (j === 0 && addrOpen) addr.push(c);
+        j += 1;
+      }
+    }
+    if (addr.length) {
+      // a phone / e-mail written inside the address block
+      addr = addr.filter(function (a) {
+        var em = a.match(ACC_EMAIL); if (em && a.replace(ACC_EMAIL, '').replace(/[^A-Za-z0-9]/g, '').length < 8) { set('email', em[0]); return false; }
+        return true;
+      });
+      out.address = addr.map(function (a) { return a.replace(/\s+,/g, ',').replace(/,\s*$/, '').trim(); }).filter(Boolean).join('\n');
+    }
+    if (out.dpId && out.dpClientId && !out.boid) { var oo = parseDemat(out.dpId + ' ' + out.dpClientId); if (oo && oo.valid) out.boid = oo.boId; }
+    delete out.dpFromLetterhead;
+    out.notIds = Object.keys(not);
+    return out;
+  }
+  // merge statement account details into a textMeta / sheetMeta result (fills only what is missing)
+  function mergeAccount(m, a) {
+    var notPan = {}; (a.notIds || []).forEach(function (x) { notPan[x] = 1; });
+    if (m.pan && notPan[m.pan]) delete m.pan;
+    Object.keys(a).forEach(function (k) { if (k === 'notIds' || k === 'ucc' || k === 'dpClientId' || k === 'dpId') return; if ((m[k] === undefined || m[k] === '') && a[k] !== undefined) m[k] = a[k]; });
+    if (a.ucc && !m.clientId) m.clientId = a.ucc;
+    if (!m.boid && a.dpId && a.dpClientId) m.boid = a.dpId + a.dpClientId;
+    return m;
+  }
+
+  // Which person / sub-folder a statement belongs to. Strict: BO ID / demat no. first, then trading code at the same
+  // broker, then PAN, then the exact holder name (or a saved alias / full name). A partial name ("Dugar") never matches.
+  function matchAccount(st, meta, src) {
+    meta = meta || {}; st = st || {};
+    var ps = st.persons || [], ms = st.members || [];
+    function pOf(id) { return ps.filter(function (p) { return p.id === id; })[0] || null; }
+    function boOf(v) { var o = parseDemat(v); return o && o.valid ? o.boId : ''; }
+    function folderBo(m) { return boOf(m.boid) || boOf((m.dpId || '') + ' ' + (m.dpClientId || '')); }
+    var bo = boOf(meta.boid) || boOf((meta.dpId || '') + ' ' + (meta.dpClientId || ''));
+    function bySrc(p) {
+      if (!p || !src) return null;
+      return ms.filter(function (m) { var fb = folderBo(m); return m.personId === p.id && sameSource(m.broker, src) && (!bo || !fb || fb === bo); })[0] || null;
+    }
+    if (bo) {
+      var f = ms.filter(function (m) { return folderBo(m) === bo; })[0];
+      if (f && pOf(f.personId)) return { person: pOf(f.personId), folder: f, by: 'boid', folderBy: 'boid' };
+      var pd = ps.filter(function (p) { return ((p.profile || {}).demats || []).some(function (d) { return boOf(d.boId) === bo; }); })[0];
+      if (pd) { var f2 = bySrc(pd); return { person: pd, folder: f2, by: 'boid', folderBy: f2 ? 'broker' : '' }; }
+    }
+    if (meta.clientId && src) {
+      var u = ms.filter(function (m) { return m.clientId && normKey(m.clientId) === normKey(meta.clientId) && sameSource(m.broker, src) && (!bo || !folderBo(m) || folderBo(m) === bo); })[0];
+      if (u && pOf(u.personId)) return { person: pOf(u.personId), folder: u, by: 'ucc', folderBy: 'ucc' };
+    }
+    var p = null, by = '';
+    if (meta.pan) { p = ps.filter(function (x) { return x.profile && String(x.profile.pan || '').toUpperCase() === String(meta.pan).toUpperCase(); })[0] || null; if (p) by = 'pan'; }
+    if (!p && meta.holder) {
+      var k = personKey(meta.holder);
+      p = ps.filter(function (x) { return personKey(x.name) === k; })[0] ||
+        ps.filter(function (x) { return (x.profile && x.profile.fullName && personKey(x.profile.fullName) === k) || (x.aliases || []).some(function (a) { return personKey(a) === k; }); })[0] || null;
+      if (p) by = 'name';
+    }
+    if (!p) return { person: null, folder: null, by: '' };
+    var fo = bySrc(p);
+    return { person: p, folder: fo, by: by, folderBy: fo ? 'broker' : '' };
+  }
+
+  // Fields a statement can fill: on the person's profile and on the sub-folder (account).
+  var ACCOUNT_FIELDS = [
+    { t: 'person', k: 'fullName', label: 'Full name' },
+    { t: 'person', k: 'address', label: 'Address', multi: true },
+    { t: 'person', k: 'phone', label: 'Phone' },
+    { t: 'person', k: 'email', label: 'Email' },
+    { t: 'person', k: 'pan', label: 'PAN', mask: 'pan' },
+    { t: 'person', k: 'demat', label: 'Demat account (profile list)', mask: 'id' },
+    { t: 'folder', k: 'broker', label: 'Broker' },
+    { t: 'folder', k: 'dpName', label: 'DP / depository participant' },
+    { t: 'folder', k: 'boid', label: 'BO ID / demat no. (DP ID + Client ID)', mask: 'id' },
+    { t: 'folder', k: 'clientId', label: 'Trading / UCC code' },
+    { t: 'folder', k: 'holderType', label: 'Holder type' },
+    { t: 'folder', k: 'secondHolder', label: 'Second holder' },
+    { t: 'folder', k: 'thirdHolder', label: 'Third holder' },
+    { t: 'folder', k: 'nominee', label: 'Nominee registered' },
+    { t: 'folder', k: 'accountStatus', label: 'Account status' },
+    { t: 'folder', k: 'branch', label: 'Branch' },
+    { t: 'folder', k: 'stmtAsOn', label: 'Holdings as on' }
+  ];
+  function acctFromMeta(meta, k, src) {
+    meta = meta || {};
+    switch (k) {
+      case 'fullName': return meta.holder ? titleWords(meta.holder) : '';
+      case 'broker': return src || '';
+      case 'boid': var o = parseDemat(meta.boid) || (meta.dpId && meta.dpClientId ? parseDemat(meta.dpId + ' ' + meta.dpClientId) : null); return o && o.valid ? o.boId : '';
+      case 'demat': return acctFromMeta(meta, 'boid');
+      case 'stmtAsOn': return meta.asOn || '';
+      default: return meta[k] === undefined || meta[k] === null ? '' : String(meta[k]);
+    }
+  }
+  function acctCurrent(f, p, m) {
+    var pr = (p && p.profile) || {};
+    if (f.t === 'person') {
+      if (f.k === 'demat') return '';
+      return pr[f.k] ? String(pr[f.k]) : '';
+    }
+    if (!m) return '';
+    if (f.k === 'boid') { var o = parseDemat(m.boid) || parseDemat((m.dpId || '') + ' ' + (m.dpClientId || '')); return o && o.valid ? o.boId : (m.dpId ? m.dpId + (m.dpClientId || '') : ''); }
+    return m[f.k] ? String(m[f.k]) : '';
+  }
+  function acctSame(k, a, b) {
+    if (k === 'phone') { a = digitsOnly(a).slice(-10); b = digitsOnly(b).slice(-10); return a === b; }
+    if (k === 'broker') return sameSource(a, b) || normKey(a) === normKey(b);
+    if (k === 'stmtAsOn') { var da = parseDate(a), db = parseDate(b); if (da && db) return isoDate(da) === isoDate(db); }
+    return normKey(a) === normKey(b);
+  }
+  // rows: { t, k, label, value, cur, state: 'new' | 'fill' | 'same' | 'diff', on }
+  // new = the person / folder is being created; fill = the field is empty now; diff = it differs (a suggestion, off by default)
+  function accountPlan(meta, src, p, m) {
+    var rows = [];
+    ACCOUNT_FIELDS.forEach(function (f) {
+      var v = acctFromMeta(meta, f.k, src); if (!v) return;
+      var r = { t: f.t, k: f.k, label: f.label, value: v, cur: '', state: '', on: false, multi: !!f.multi, mask: f.mask || '' };
+      var obj = f.t === 'person' ? p : m;
+      if (f.k === 'demat') {
+        if (!p) { r.state = 'new'; r.on = true; }
+        else { var has = ((p.profile || {}).demats || []).some(function (d) { var o = parseDemat(d.boId); return o && o.valid && o.boId === v; }); r.state = has ? 'same' : 'fill'; r.on = !has; }
+        rows.push(r); return;
+      }
+      if (!obj) { r.state = 'new'; r.on = true; rows.push(r); return; }
+      r.cur = acctCurrent(f, p, m);
+      if (!r.cur) { r.state = 'fill'; r.on = true; }
+      else if (acctSame(f.k, r.cur, v)) r.state = 'same';
+      else r.state = 'diff';
+      rows.push(r);
+    });
+    return rows;
+  }
+  // Writes the ticked rows (returns the number of fields written). Rows not ticked never change anything.
+  function applyAccountPlan(rows, p, m) {
+    var n = 0;
+    (rows || []).forEach(function (r) {
+      if (!r.on || r.state === 'same') return;
+      var v = String(r.value || '').trim(); if (!v) return;
+      if (r.t === 'person') {
+        if (!p) return; p.profile = p.profile || {};
+        if (r.k === 'demat') {
+          var o = parseDemat(v); if (!o || !o.valid) return;
+          p.profile.demats = p.profile.demats || [];
+          if (p.profile.demats.some(function (d) { var x = parseDemat(d.boId); return x && x.valid && x.boId === o.boId; })) return;
+          p.profile.demats.push({ broker: (m && m.broker) || '', dp: o.depository, clientId: (m && m.clientId) || o.clientId, boId: o.boId }); n++; return;
+        }
+        if (r.k === 'pan') v = v.toUpperCase();
+        p.profile[r.k] = v; n++; return;
+      }
+      if (!m) return;
+      if (r.k === 'boid') {
+        var d = dematFields(v, ''); if (!d.dpId) return;
+        m.dpId = d.dpId; m.dpClientId = d.clientId; if (d.depository) m.depository = d.depository; if (d.valid) m.boid = d.boId; n++; return;
+      }
+      if (r.k === 'clientId') v = v.toUpperCase();
+      m[r.k] = v; n++;
+    });
+    return n;
+  }
+  var MF_PLATFORMS = ['Angel One', 'Zerodha Coin', 'IFA Planet', 'Kotak Securities', 'ICICI Direct', 'Mehta Equities', 'Groww', 'Upstox', 'Kuvera', 'Paytm Money', 'HDFC Securities', 'MF Central', 'Direct · CAMS', 'Direct · KFintech', 'Direct (AMC)'];
+  var PLATFORM_RULES = [[/zerodha|\bcoin\b|\bkite\b/i, 'Zerodha Coin'], [/angel/i, 'Angel One'], [/ifa\s*planet|ifaplanet/i, 'IFA Planet'], [/kotak/i, 'Kotak Securities'], [/icici/i, 'ICICI Direct'], [/mehta/i, 'Mehta Equities'],
+    [/groww/i, 'Groww'], [/upstox/i, 'Upstox'], [/kuvera/i, 'Kuvera'], [/paytm/i, 'Paytm Money'], [/hdfc\s*sec/i, 'HDFC Securities'], [/mf\s*central|mfcentral/i, 'MF Central'], [/\bcams\b/i, 'Direct · CAMS'], [/kfin|karvy/i, 'Direct · KFintech'],
+    [/^\s*(direct|amc)\b/i, 'Direct (AMC)'], [/cdsl/i, 'Demat · CDSL'], [/nsdl/i, 'Demat · NSDL']];
+  function canonPlatform(s) {
+    s = String(s || '').trim(); if (!s || /^(manual|other|bank\s*\/?\s*fd)$/i.test(s)) return '';
+    for (var i = 0; i < PLATFORM_RULES.length; i++) if (PLATFORM_RULES[i][0].test(s)) return PLATFORM_RULES[i][1];
+    return brokerCanon(s);
+  }
+  // Broker / distributor / platform of a fund holding: the user's choice (h.mfBroker), else the folder's broker, else the statement source
+  function mfPlatform(h, m) {
+    if (!h) return '';
+    if (h.mfBroker) return canonPlatform(h.mfBroker) || String(h.mfBroker);
+    var f = m && canonPlatform(m.broker); if (f) return f;
+    return canonPlatform(h.source);
+  }
+
   // ---------- state migration (v1 -> v2: persons, folder kind, holding source) ----------
   // Old backups / old localStorage have only {members, holdings, settings}. Each member becomes a
   // "folder" that belongs to a person; folders whose names differ only by broker words share a person.
@@ -1014,7 +1993,9 @@
       if (!m.id) m.id = uid();
       if (!m.kind) m.kind = folderKindGuess(m.name);
       if (m.broker === undefined) m.broker = folderBrokerGuess(m.name);
-      if (m.personId && byId[m.personId]) return;
+      if (m.personId && byId[m.personId]) { delete m.unassigned; return; }
+      // 2.19.4: a sub-folder whose main name was deleted with 'keep holdings, not under a name' stays without one
+      if (m.unassigned) { m.personId = ''; return; }
       var base = personNameGuess(m.name) || m.name || 'Me';
       var k = normKey(base), p = byKey[k];
       if (!p) {
@@ -1038,6 +2019,18 @@
     if (s.settings.dataStyle !== 'heat' && s.settings.dataStyle !== 'column') s.settings.dataStyle = 'heat';
     s.members.forEach(function (m) { if (m.fromName === undefined) { var p = byId[m.personId]; m.fromName = p ? p.name : ''; } });
     s.persons.forEach(function (p) { if (!Array.isArray(p.aliases)) p.aliases = []; });
+    // 2.19.4: duplicate groups the user chose to keep (signatures of sorted holding ids, see js/datacheck.js)
+    if (!Array.isArray(s.dupOk)) s.dupOk = [];
+    s.dupOk = s.dupOk.filter(function (x, i, a) { return typeof x === 'string' && x && a.indexOf(x) === i; });
+    // 2.19.5: open / closed folder groups in holdings lists (only open ones stored; missing = all collapsed)
+    var ft = FT(); s.settings.foldOpen = ft ? ft.clean(s.settings.foldOpen) : (s.settings.foldOpen && typeof s.settings.foldOpen === 'object' && !Array.isArray(s.settings.foldOpen) ? s.settings.foldOpen : {});
+    migrateDemat(s); // 2.11.0
+    // 2.14.6 (one-time): demat SGBs / bonds saved as stocks and Other > Gold holdings named like an SGB move to the new
+    // SGB / Bonds classes. Nothing is deleted; the app keeps a safety copy and offers Undo (debtFrom on each holding).
+    if (!s.settings.debt2146) {
+      var mvd = reclassifyDebt(s);
+      s.settings.debt2146 = { at: Date.now(), ids: mvd.map(function (x) { return x.id; }), moved: mvd, pending: mvd.length ? 1 : 0 };
+    }
     s.version = STATE_VERSION;
     return s;
   }
@@ -1067,9 +2060,10 @@
   }
 
   // ---------- snapshot sync (import replaces one source's holdings in one folder) ----------
+  function normFolio(f) { return String(f || '').toUpperCase().replace(/\s+/g, ''); }
   function holdingKey(x) {
     var t = x.type === 'mf' ? 'mf' : 'stock';
-    if (t === 'mf') return x.schemeCode ? 'M|' + String(x.schemeCode) : (x.isin ? 'MI|' + x.isin : 'MN|' + normKey(x.name));
+    if (t === 'mf') { var fo = x.folio ? '|F' + normFolio(x.folio) : ''; return (x.schemeCode ? 'M|' + String(x.schemeCode) : (x.msId ? 'MS|' + x.msId : (x.isin ? 'MI|' + x.isin : 'MN|' + normKey(x.name)))) + fo; }
     var sym = cleanSymbol(x.symbol || '');
     return sym ? 'S|' + sym + '|' + (x.position === 'short' ? 'S' : 'L') : (x.isin ? 'SI|' + x.isin : 'SN|' + normKey(x.name));
   }
@@ -1084,7 +2078,11 @@
       e.avgPrice = tot && (e.avgPrice || d.avgPrice) ? (c1 + c2) / tot : 0;
       e.invested = (+e.invested || 0) + (+d.invested || 0);
       e.qty = tot;
+      if (d.realizedPnl !== null && d.realizedPnl !== undefined && isFinite(+d.realizedPnl)) e.realizedPnl = (+e.realizedPnl || 0) + +d.realizedPnl;
+      if (d.statementUnrealisedPnl !== null && d.statementUnrealisedPnl !== undefined && isFinite(+d.statementUnrealisedPnl)) e.statementUnrealisedPnl = (+e.statementUnrealisedPnl || 0) + +d.statementUnrealisedPnl;
+      if (!e.date && d.date) e.date = d.date;
       if (!e.isin && d.isin) e.isin = d.isin;
+      if (!e.bseCode && d.bseCode) e.bseCode = d.bseCode;
       if (!e.name && d.name) e.name = d.name;
     });
     return out;
@@ -1097,19 +2095,22 @@
   function snapshotDiff(existing, drafts) {
     var inc = mergeDrafts(drafts), types = {};
     inc.forEach(function (d) { types[d.type === 'mf' ? 'mf' : 'stock'] = 1; });
-    var pool = existing.filter(function (h) { return types[h.type]; });
-    var byKey = {}, byIsin = {}, byName = {};
+    // 2.14.6: SGBs / bonds from a demat statement are compared with the statement's stock rows (same qty / symbol fields)
+    var pool = existing.filter(function (h) { return types[h.type] || (types.stock && isDebt(h) && !!(h.symbol || h.isin || h.debtFrom)); });
+    var byKey = {}, byIsin = {}, byName = {}, byMs = {};
     pool.forEach(function (h) {
-      byKey[holdingKey(h)] = h; if (h.isin) byIsin[(h.type === 'mf' ? 'M' : 'S') + h.isin] = h;
+      byKey[holdingKey(h)] = h; if (h.msId) byMs[h.msId] = h; if (h.isin) byIsin[(h.type === 'mf' ? 'M' : 'S') + h.isin] = h;
       var nk = normKey(h.name); if (nk) byName[(h.type === 'mf' ? 'M' : 'S') + nk] = h;
     });
     var used = {}, out = { added: [], updated: [], unchanged: [], removed: [], types: types };
     inc.forEach(function (d) {
       var h = byKey[holdingKey(d)];
       var tp = d.type === 'mf' ? 'M' : 'S';
+      if ((!h || used[h.id]) && d.msId && byMs[d.msId]) h = byMs[d.msId];
+      if ((!h || used[h.id]) && tp === 'M' && d.schemeCode) h = pool.filter(function (x) { return x.type === 'mf' && !used[x.id] && String(x.schemeCode) === String(d.schemeCode) && (!x.folio || !d.folio || normFolio(x.folio) === normFolio(d.folio)); })[0] || h;
       if ((!h || used[h.id]) && d.isin) h = byIsin[tp + d.isin];
       if ((!h || used[h.id]) && normKey(d.name)) h = byName[tp + normKey(d.name)];
-      if (!h && tp === 'S' && d.symbol) h = pool.filter(function (x) { return x.type === 'stock' && !used[x.id] && cleanSymbol(x.symbol) === cleanSymbol(d.symbol); })[0];
+      if (!h && tp === 'S' && d.symbol) h = pool.filter(function (x) { return (x.type === 'stock' || isDebt(x)) && !used[x.id] && cleanSymbol(x.symbol) === cleanSymbol(d.symbol); })[0];
       if (!h || used[h.id]) { out.added.push(d); return; }
       used[h.id] = 1;
       var changes = [];
@@ -1117,10 +2118,16 @@
         if (!near(h.units, d.qty)) changes.push({ f: 'Units', from: h.units, to: d.qty });
         var inv = +d.invested || (d.avgPrice ? d.avgPrice * d.qty : 0);
         if (inv && !near(h.invested, inv)) changes.push({ f: 'Invested', from: h.invested, to: inv });
+        // 2.16.3: a scheme code in the file wins over an earlier name-search guess (wrong plan / option priced the fund wrong)
+        if (d.schemeCode && String(h.schemeCode || '') !== String(d.schemeCode)) changes.push({ f: 'Scheme code', from: h.schemeCode || '', to: d.schemeCode });
       } else {
         if (!near(h.qty, d.qty)) changes.push({ f: 'Qty', from: h.qty, to: d.qty });
         if (+d.avgPrice > 0 && !near(h.avgPrice, d.avgPrice)) changes.push({ f: 'Avg', from: h.avgPrice, to: d.avgPrice });
       }
+      if (d.date && h.buyDate !== d.date) changes.push({ f: 'Purchase date', from: h.buyDate, to: d.date });
+      if (d.realizedPnl !== null && d.realizedPnl !== undefined && !near(h.realizedPnl, d.realizedPnl)) changes.push({ f: 'Realised P&L', from: h.realizedPnl, to: d.realizedPnl });
+      if (d.statementUnrealisedPnl !== null && d.statementUnrealisedPnl !== undefined && !near(h.statementUnrealisedPnl, d.statementUnrealisedPnl)) changes.push({ f: 'Statement unrealised P&L', from: h.statementUnrealisedPnl, to: d.statementUnrealisedPnl });
+      if (d.bseCode && h.bseCode !== d.bseCode) changes.push({ f: 'BSE code', from: h.bseCode, to: d.bseCode });
       (changes.length ? out.updated : out.unchanged).push(changes.length ? { h: h, d: d, changes: changes } : { h: h, d: d });
     });
     pool.forEach(function (h) { if (!used[h.id]) out.removed.push(h); });
@@ -1148,7 +2155,7 @@
       if (!isFinite(lp) || lp <= 0) throw new Error('No NSE price');
       var t2 = parseIstStamp(e.lastUpdateTime);
       return {
-        symbol: md.symbol, name: md.companyName, isin: md.isinCode, price: lp, prevClose: pnum(md.previousClose),
+        symbol: md.symbol, name: md.companyName, isin: md.isinCode, price: lp, prevClose: pnum(md.previousClose), open: pnum(md.open !== undefined ? md.open : pi.open),
         dayHigh: pnum(md.dayHigh), dayLow: pnum(md.dayLow), high52: pnum(pi.yearHigh), low52: pnum(pi.yearLow),
         volume: pnum(ti.totalTradedVolume), time: isFinite(t2) ? t2 : Date.now(), src: 'nse'
       };
@@ -1159,7 +2166,7 @@
     var t = parseIstStamp((j.metadata && j.metadata.lastUpdateTime) || (j.preOpenMarket && j.preOpenMarket.lastUpdateTime));
     return {
       symbol: j.info && j.info.symbol, name: j.info && j.info.companyName,
-      price: pnum(p.lastPrice), prevClose: pnum(p.previousClose), dayHigh: pnum(hl.max), dayLow: pnum(hl.min),
+      price: pnum(p.lastPrice), prevClose: pnum(p.previousClose), dayHigh: pnum(hl.max), dayLow: pnum(hl.min), open: pnum(p.open),
       high52: pnum(w.max), low52: pnum(w.min), time: isFinite(t) ? t : Date.now(), src: 'nse'
     };
   }
@@ -1185,6 +2192,25 @@
       if (!code && ((isin && m[2] === isin) || m[1].toUpperCase() === key)) code = m[3];
     });
     return code || (isin ? first : null);
+  }
+  // 2.15.0: the whole matching line: { symbol, isin, code } (same rules as parseBseSearch), or null
+  function parseBseSearchFull(text, symbol, isin) {
+    var key = String(symbol || '').toUpperCase(), hit = null, first = null;
+    String(text).replace(/<[^>]+>/g, '\n').split(/\n/).forEach(function (l) {
+      var m = l.trim().match(/^(\S+)\s+(IN[EF]\w{9})\s+(\d{6})$/);
+      if (!m) return;
+      var o = { symbol: m[1].toUpperCase(), isin: m[2], code: m[3] };
+      if (!first) first = o;
+      if (!hit && ((isin && o.isin === isin) || o.symbol === key)) hit = o;
+    });
+    return hit || (isin ? first : null);
+  }
+  // 2.15.0: which stock holdings still need an ISIN and / or a BSE code
+  function needsCodes(h) {
+    if (!h || h.type !== 'stock') return false;
+    var okIsin = /^IN[A-Z0-9]{10}$/.test(String(h.isin || '').toUpperCase());
+    var okBse = /^\d{6}$/.test(String(h.bseCode || '').trim());
+    return !okIsin || !okBse;
   }
 
 
@@ -1301,19 +2327,23 @@
     num: num, fmtINR: fmtINR, fmtShort: fmtShort, fmtNum: fmtNum, fmtPct: fmtPct,
     parseDate: parseDate, isoDate: isoDate, addMonths: addMonths, fmtDate: fmtDate, isMarketOpen: isMarketOpen, istNow: istNow,
     yahooSymbol: yahooSymbol, fdValue: fdValue, fdSolveRate: fdSolveRate, fdMaturityDate: fdMaturityDate, fdAmountAt: fdAmountAt,
-    stockMetrics: stockMetrics, mfMetrics: mfMetrics, dayMove: dayMove, quoteIsCurrent: quoteIsCurrent, navIsCurrent: navIsCurrent, lastSessionKey: lastSessionKey, navDayKey: navDayKey, otherMetrics: otherMetrics, holdingRow: holdingRow, summarize: summarize, fdInactive: fdInactive,
+    stockMetrics: stockMetrics, mfMetrics: mfMetrics, dayMove: dayMove, quoteIsCurrent: quoteIsCurrent, navIsCurrent: navIsCurrent, prevWeekdayKey: prevWeekdayKey, isHoliday: isHoliday, setExtraHolidays: setExtraHolidays, lastSessionKey: lastSessionKey, navDayKey: navDayKey, otherMetrics: otherMetrics, holdingRow: holdingRow, summarize: summarize, fdInactive: fdInactive, fdRedeemed: fdRedeemed, DAY_PCT_MAX: DAY_PCT_MAX, MF_DAY_PCT_MAX: MF_DAY_PCT_MAX,
     sortRows: sortRows, filterRows: filterRows, CLASS_LABEL: CLASS_LABEL, assetClass: assetClass,
-    parseYahooChart: parseYahooChart, parseYahooSearch: parseYahooSearch, parseMfLatest: parseMfLatest, parseAmfiNav: parseAmfiNav,
+    parseYahooChart: parseYahooChart, parseYahooSearch: parseYahooSearch, parseMfLatest: parseMfLatest, parseMfNavOnOrBefore: parseMfNavOnOrBefore, mfSipDates: mfSipDates, applyMfSipSchedule: applyMfSipSchedule, parseAmfiNav: parseAmfiNav,
     parseRss: parseRss, newsUrl: newsUrl, parseYahooSpark: parseYahooSpark, parseNewsJson: parseNewsJson, groupNewsUrl: groupNewsUrl, matchNewsSymbol: matchNewsSymbol, newsShortName: newsShortName, newsQuery: newsQuery, decodeEntities: decodeEntities,
-    detectDelimiter: detectDelimiter, parseCSV: parseCSV, mapHeader: mapHeader, findHeaderRow: findHeaderRow, autoMapping: autoMapping,
+    detectDelimiter: detectDelimiter, parseCSV: parseCSV, unwrapQuotedLines: unwrapQuotedLines, decodeText: decodeText, sniffFormat: sniffFormat, readImportBytes: readImportBytes, bestSheet: bestSheet, mapHeader: mapHeader, findHeaderRow: findHeaderRow, autoMapping: autoMapping,
     tableToDrafts: tableToDrafts, tableAuto: tableAuto, parsePlainText: parsePlainText, pdfItemsToLines: pdfItemsToLines,
     cleanSymbol: cleanSymbol, guessType: guessType, FIELD_ALIASES: FIELD_ALIASES,
+    isSgb: isSgb, isBond: isBond, isDebt: isDebt, debtRedeemed: debtRedeemed, holdingInactive: holdingInactive, debtKind: debtKind, sgbSeriesInfo: sgbSeriesInfo, sgbInterest: sgbInterest, sgbMaturityDate: sgbMaturityDate, bondCoupon: bondCoupon, sgbMetrics: sgbMetrics, bondMetrics: bondMetrics, toDebt: toDebt, undoDebt: undoDebt, reclassifyDebt: reclassifyDebt, hasDebt: hasDebt, couponText: couponText, SGB_RATE: SGB_RATE, SGB_NAME: SGB_NAME, BOND_FREQ: BOND_FREQ,
     uid: uid, viewClass: viewClass, emptyState: emptyState, validateBackup: validateBackup, migrate: migrate, STATE_VERSION: STATE_VERSION, suggestOrganise: suggestOrganise, orgBase: orgBase, brokerCanon: brokerCanon, sameSource: sameSource,
-    detectSource: detectSource, fileMeta: fileMeta, knownAccount: knownAccount, idHash: idHash, brokerLabels: brokerLabels, setCustomBrokers: setCustomBrokers, brokerKind: brokerKind, sheetMeta: sheetMeta, textMeta: textMeta, parseHoldingReport: parseHoldingReport, cleanSecName: cleanSecName, personNameGuess: personNameGuess, folderKindGuess: folderKindGuess, folderBrokerGuess: folderBrokerGuess,
+    detectSource: detectSource, brokerLabels: brokerLabels, setCustomBrokers: setCustomBrokers, brokerKind: brokerKind, sheetMeta: sheetMeta, textMeta: textMeta, parseHoldingReport: parseHoldingReport, parseClientHoldingReport: parseClientHoldingReport, pickByPrice: pickByPrice, looksLikeClientHoldingReport: looksLikeClientHoldingReport, parseDematStatement: parseDematStatement, looksLikeHoldingStatement: looksLikeHoldingStatement, isinCheck: isinCheck, cleanSecName: cleanSecName, personNameGuess: personNameGuess, folderKindGuess: folderKindGuess, folderBrokerGuess: folderBrokerGuess,
     ENTITIES: ENTITIES, entityGuess: entityGuess, personKey: personKey, holdingKey: holdingKey, mergeDrafts: mergeDrafts, snapshotDiff: snapshotDiff,
-    parseNseQuote: parseNseQuote, parseBseHeader: parseBseHeader, parseBseSearch: parseBseSearch, parseIstStamp: parseIstStamp,
-    isIsin: isIsin, isCodeLike: isCodeLike, knownName: knownName, stockName: stockName, stockLabel: stockLabel, needsName: needsName, setNameMap: setNameMap, KNOWN_NAMES: KNOWN_NAMES,
-    capOf: capOf, CAP_LABEL: CAP_LABEL, CAP_ORDER: CAP_ORDER, CAP_COLOR: CAP_COLOR
+    parseNseQuote: parseNseQuote, parseBseHeader: parseBseHeader, parseBseSearch: parseBseSearch, listedInfo: listedInfo, listedByName: listedByName, localStockSearch: localStockSearch, parseBseSearchFull: parseBseSearchFull, needsCodes: needsCodes, parseIstStamp: parseIstStamp,
+    isIsin: isIsin, setIsinMap: setIsinMap, isCodeLike: isCodeLike, knownName: knownName, stockName: stockName, stockLabel: stockLabel, needsName: needsName, setNameMap: setNameMap, KNOWN_NAMES: KNOWN_NAMES,
+    capOf: capOf, CAP_LARGE_LIST: CAP_LARGE.split(/\s+/).filter(Boolean), CAP_LABEL: CAP_LABEL, CAP_ORDER: CAP_ORDER, CAP_COLOR: CAP_COLOR, setMfMap: setMfMap, normFolio: normFolio,
+    parseDemat: parseDemat, dematFields: dematFields, fmtDemat: fmtDemat, dematFromText: dematFromText, dematMeta: dematMeta, migrateDemat: migrateDemat,
+    accountDetails: accountDetails, matchAccount: matchAccount, accountPlan: accountPlan, applyAccountPlan: applyAccountPlan, ACCOUNT_FIELDS: ACCOUNT_FIELDS, titleWords: titleWords,
+    MF_PLATFORMS: MF_PLATFORMS, canonPlatform: canonPlatform, mfPlatform: mfPlatform
   };
 
   if (typeof module !== 'undefined' && module.exports) module.exports = Core;

@@ -5,6 +5,7 @@
  *   - ICICI Breeze  (https://api.icicidirect.com/breezeapi/api/v1/)  customerdetails + quotes
  *   - NSE India     (https://www.nseindia.com/api/...)               with the cookie warm-up NSE needs
  *   - BSE India     (https://api.bseindia.com/...)                    with the Referer BSE needs
+ *   - /proxy?url=   allow-listed hosts only (Yahoo, NSE, BSE and, since 2.16.0, NCDEX + IBJA commodity pages)
  *
  * Locked down two ways:
  *   1. Browser origin must be in ALLOWED_ORIGINS (default https://brassberrynine.github.io and https://brassberrythree-cpu.github.io)
@@ -33,7 +34,11 @@ import { connect } from 'cloudflare:sockets';
 
 const BREEZE = 'https://api.icicidirect.com/breezeapi/api/v1/';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
-const PROXY_HOSTS = ['www.nseindia.com', 'api.bseindia.com', 'query1.finance.yahoo.com', 'query2.finance.yahoo.com'];
+const PROXY_HOSTS = ['www.nseindia.com', 'api.bseindia.com', 'query1.finance.yahoo.com', 'query2.finance.yahoo.com',
+  // 2.16.0: commodity prices for the live ticker (NCDEX pepper futures + spot, IBJA gold / silver)
+  'ncdex.com', 'www.ncdex.com', 'ibjarates.com', 'www.ibjarates.com',
+  // 2.17.2: AMFI NAVAll.txt (same-night NAV when mfapi.in is a day behind; too big for the public relays)
+  'portal.amfiindia.com', 'www.amfiindia.com'];
 const te = new TextEncoder();
 const td = new TextDecoder();
 
@@ -172,7 +177,7 @@ async function proxy(url, reply) {
   let target; try { target = new URL(url.searchParams.get('url') || ''); } catch (e) { return reply({ error: 'url required' }, 400); }
   if (target.protocol !== 'https:' || !PROXY_HOSTS.includes(target.hostname)) return reply({ error: 'host not allowed' }, 403);
   if (target.hostname === 'www.nseindia.com') return reply(await nseGet(target.pathname + target.search));
-  const h = { 'User-Agent': UA, Accept: 'application/json, text/plain, */*' };
+  const h = { 'User-Agent': UA, Accept: /ncdex\.com$|ibjarates\.com$/.test(target.hostname) ? 'text/html, text/csv, */*' : 'application/json, text/plain, */*' };
   if (target.hostname === 'api.bseindia.com') { h.Referer = 'https://www.bseindia.com/'; h.Origin = 'https://www.bseindia.com'; }
   const r = await fetch(target.toString(), { headers: h });
   return reply(await r.text(), r.status, (r.headers.get('content-type') || 'text/plain').split(';')[0]);

@@ -1,0 +1,114 @@
+/* Dugar MarketView 2.18.0 - (1) contrast fixes for themes whose small text / accent fell below WCAG AA,
+ * (2) privacy mode (hide amounts), (3) three new theme kits: Saffron Ivory, Monsoon Slate, High Contrast.
+ * Loaded after themes2.css. Fonts are the bundled "DP ..." faces or system stacks (works offline). */
+
+/* ================= 1. contrast fixes (muted text >= 4.5:1, accent >= 3:1; see tests/themecontrast.test.js) ================= */
+html[data-theme="nordic"] { --muted: #5d667d; }
+html[data-theme="sakura"] { --muted: #8a6074; }
+html[data-theme="softindigo"] { --muted: #5f6482; }
+html[data-theme="atom"] { --muted: #676d77; }
+html[data-theme="cobalt"] { --muted: #606f87; }
+html[data-theme="sand"] { --muted: #766a5b; }
+html[data-theme="solar"] { --accent: #ea6200; }
+
+/* ================= 2. privacy mode: amounts are blurred until the eye in the top bar is tapped ================= */
+#btnEye { font-size: 17px; line-height: 1; }
+body.amt-hide :is(.kpi b, .kpi span, .hero .big, .hero .grid3 b, .hero-mini b, td.num, td.hide-sm, td b, .metric-line b, .bar-v, .li-right, .pc-folder b, .kvs b, .kv b, .sum-strip b, .fd-rate, .fdg-tot, .stats b, .num, [data-amt]) { filter: blur(7px); user-select: none; -webkit-user-select: none; transition: filter .18s; }
+body.amt-hide :is(.kpi b, .hero .big, td.num, .li-right, .num):active { filter: none; } /* press and hold to peek */
+@media (prefers-reduced-motion: reduce) { body.amt-hide * { transition: none !important; } }
+
+/* ================= 3a. SAFFRON IVORY: warm ivory, saffron + maroon, Hindi-friendly Mukta, soft rounded cards ================= */
+html[data-theme="saffron"] { --bg: #fff8ec; --card: #ffffff; --card2: #fdf0da; --text: #2b1a10; --muted: #7a5a3f; --line: #f0dcc0; --accent: #b4520a; --accent2: #e8870e; --gain: #0f7a3d; --loss: #b3261e; --warn: #a15c00; --radius: 18px; --shadow: 0 6px 20px rgba(120, 60, 10, .09);
+  --font: "DP Mukta", "Mukta", "DP Noto Sans Devanagari", "Noto Sans Devanagari", system-ui, sans-serif; }
+html[data-theme="saffron"] body { font-size: 15.5px; background: var(--bg) radial-gradient(circle at 1px 1px, rgba(180, 82, 10, .09) 1px, transparent 0) 0 0 / 22px 22px; }
+html[data-theme="saffron"] .topbar { background: linear-gradient(100deg, #8c2f12, #b4520a 55%, #e8870e); color: #fff8ec; border-bottom: 0; -webkit-backdrop-filter: none; backdrop-filter: none; }
+html[data-theme="saffron"] .topbar .tb-title { color: #fff8ec; font-weight: 700; letter-spacing: .2px; }
+html[data-theme="saffron"] .topbar .tb-sub, html[data-theme="saffron"] .topbar .member-chip { color: #ffe3b8; }
+html[data-theme="saffron"] .topbar .icon-btn { background: rgba(255, 255, 255, .16); color: #fff8ec; box-shadow: none; }
+html[data-theme="saffron"] .topbar .hamburger span { background: #fff8ec; }
+html[data-theme="saffron"] .topbar .mkt { background: rgba(255, 255, 255, .18); color: #fff2dc; }
+html[data-theme="saffron"] .topbar .mkt.open { color: #c8ffd9; }
+html[data-theme="saffron"] .card, html[data-theme="saffron"] .kpi, html[data-theme="saffron"] .list-item { border: 1px solid var(--line); border-radius: 18px; box-shadow: var(--shadow); }
+html[data-theme="saffron"] .card h3, html[data-theme="saffron"] .section-title { color: #8c2f12; font-weight: 700; }
+html[data-theme="saffron"] .hero { background: linear-gradient(135deg, #8c2f12 0%, #b4520a 55%, #e8870e 100%); color: #fff8ec; border-radius: 22px; box-shadow: 0 14px 34px rgba(140, 47, 18, .3); }
+html[data-theme="saffron"] .hero .big { color: #fff; } html[data-theme="saffron"] .hero .lbl, html[data-theme="saffron"] .hero small { color: #ffe3b8; }
+html[data-theme="saffron"] .hero .grid3 div { background: rgba(255, 255, 255, .16); border-radius: 14px; }
+html[data-theme="saffron"] .hero .gain { color: #c8ffd9; } html[data-theme="saffron"] .hero .loss { color: #ffd2cc; }
+html[data-theme="saffron"] .btn:not(.ghost):not(.danger) { background: linear-gradient(135deg, #b4520a, #e8870e); color: #fff; border: 0; border-radius: 14px; box-shadow: 0 6px 16px rgba(180, 82, 10, .3); }
+html[data-theme="saffron"] .btn:not(.ghost):not(.danger):active { transform: translateY(1px); box-shadow: 0 2px 6px rgba(180, 82, 10, .3); }
+html[data-theme="saffron"] .chip.on, html[data-theme="saffron"] .seg button.on { background: #8c2f12; color: #fff8ec; }
+html[data-theme="saffron"] .field input, html[data-theme="saffron"] .field select, html[data-theme="saffron"] .search { background: #fffdf8; border: 1.5px solid var(--line); border-radius: 14px; }
+html[data-theme="saffron"] .field input:focus, html[data-theme="saffron"] .field select:focus { outline: 0; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(232, 135, 14, .25); }
+html[data-theme="saffron"] .drawer { background: #fff3dc; border-right: 1px solid var(--line); }
+html[data-theme="saffron"] .drawer-nav button.active { background: #8c2f12; color: #fff8ec; } html[data-theme="saffron"] .drawer-nav button.active svg { fill: #fff8ec; }
+html[data-theme="saffron"] .bottom-nav { background: #fff3dc; border-top: 1px solid var(--line); } html[data-theme="saffron"] .bottom-nav button.on { color: #8c2f12; background: rgba(232, 135, 14, .2); }
+html[data-theme="saffron"] .fab { background: linear-gradient(135deg, #b4520a, #e8870e); color: #fff; }
+html[data-theme="saffron"] .bar-fill, html[data-theme="saffron"] .fd-prog i { background: linear-gradient(90deg, #8c2f12, #e8870e); }
+
+/* ================= 3b. MONSOON SLATE: dark blue-grey, teal + amber, flat, dense, DM Sans (night-time reading) ================= */
+html[data-theme="slate"] { --bg: #0f1720; --card: #17222e; --card2: #1d2b3a; --text: #e6edf3; --muted: #9fb0c1; --line: #263647; --accent: #2dd4bf; --accent2: #f59e0b; --gain: #34d399; --loss: #fb7185; --warn: #fbbf24; --radius: 10px; --shadow: none;
+  --font: "DP DM Sans", "DM Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+html[data-theme="slate"] body { font-size: 14.5px; background: var(--bg) linear-gradient(180deg, rgba(45, 212, 191, .07), transparent 220px); }
+html[data-theme="slate"] .topbar { background: #0b121a; border-bottom: 1px solid var(--line); -webkit-backdrop-filter: none; backdrop-filter: none; }
+html[data-theme="slate"] .topbar .tb-title { color: #e6edf3; font-weight: 700; } html[data-theme="slate"] .topbar .member-chip { color: var(--accent); }
+html[data-theme="slate"] .topbar .icon-btn { background: #17222e; border: 1px solid var(--line); box-shadow: none; }
+html[data-theme="slate"] .card, html[data-theme="slate"] .kpi, html[data-theme="slate"] .list-item { border: 1px solid var(--line); border-radius: 10px; box-shadow: none; }
+html[data-theme="slate"] .card h3, html[data-theme="slate"] .section-title { color: var(--accent); text-transform: uppercase; letter-spacing: .08em; font-size: 11.5px; font-weight: 700; }
+html[data-theme="slate"] .hero { background: linear-gradient(135deg, #12303a, #17222e 70%); border: 1px solid #1f4a55; border-radius: 12px; color: var(--text); }
+html[data-theme="slate"] .hero .big { color: #5eead4; } html[data-theme="slate"] .hero .lbl, html[data-theme="slate"] .hero small { color: var(--muted); }
+html[data-theme="slate"] .hero .grid3 div { background: rgba(255, 255, 255, .05); border-radius: 8px; }
+html[data-theme="slate"] .btn:not(.ghost):not(.danger) { background: var(--accent); color: #06231f; border: 0; border-radius: 8px; font-weight: 700; }
+html[data-theme="slate"] .btn.ghost { border: 1px solid var(--line); border-radius: 8px; }
+html[data-theme="slate"] .chip, html[data-theme="slate"] .seg, html[data-theme="slate"] .seg button { border-radius: 8px; }
+html[data-theme="slate"] .chip.on, html[data-theme="slate"] .seg button.on { background: var(--accent); color: #06231f; }
+html[data-theme="slate"] .field input, html[data-theme="slate"] .field select, html[data-theme="slate"] .search { background: #0f1720; border: 1px solid var(--line); border-radius: 8px; color: var(--text); }
+html[data-theme="slate"] .field input:focus, html[data-theme="slate"] .field select:focus { outline: 0; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(45, 212, 191, .22); }
+html[data-theme="slate"] .tbl th { color: var(--muted); font-weight: 600; text-transform: uppercase; font-size: 10.5px; letter-spacing: .06em; }
+html[data-theme="slate"] .tbl td { border-bottom: 1px solid var(--line); }
+html[data-theme="slate"] .tbl tbody tr:active td { background: rgba(45, 212, 191, .08); }
+html[data-theme="slate"] .drawer { background: #0b121a; border-right: 1px solid var(--line); }
+html[data-theme="slate"] .drawer-nav button.active { background: rgba(45, 212, 191, .14); color: var(--accent); } html[data-theme="slate"] .drawer-nav button.active svg { fill: var(--accent); }
+html[data-theme="slate"] .bottom-nav { background: #0b121a; border-top: 1px solid var(--line); } html[data-theme="slate"] .bottom-nav button.on { color: var(--accent); background: rgba(45, 212, 191, .12); }
+html[data-theme="slate"] .fab { background: var(--accent2); color: #1f1300; }
+html[data-theme="slate"] .bar-fill, html[data-theme="slate"] .fd-prog i { background: linear-gradient(90deg, #2dd4bf, #f59e0b); }
+
+/* ================= 3c. HIGH CONTRAST: black on white / yellow on black style, big type, thick outlines, large tap targets, no motion ================= */
+html[data-theme="access"] { --bg: #ffffff; --card: #ffffff; --card2: #f0f0f0; --text: #000000; --muted: #3a3a3a; --line: #000000; --accent: #0033cc; --accent2: #7a0099; --gain: #006b2d; --loss: #b00020; --warn: #8a4b00; --radius: 8px; --shadow: none;
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif; }
+html[data-theme="access"] body { font-size: 18px; line-height: 1.5; font-weight: 500; }
+html[data-theme="access"] *, html[data-theme="access"] *::before, html[data-theme="access"] *::after { animation: none !important; transition: none !important; }
+html[data-theme="access"] .topbar { background: #000; color: #fff; border-bottom: 4px solid #ffd400; -webkit-backdrop-filter: none; backdrop-filter: none; }
+html[data-theme="access"] .topbar .tb-title { color: #fff; font-weight: 800; } html[data-theme="access"] .topbar .tb-sub, html[data-theme="access"] .topbar .member-chip { color: #ffd400; }
+html[data-theme="access"] .topbar .icon-btn { background: #000; color: #ffd400; border: 2px solid #ffd400; box-shadow: none; min-width: 44px; min-height: 44px; }
+html[data-theme="access"] .topbar .hamburger span { background: #ffd400; }
+html[data-theme="access"] .topbar .mkt { background: #000; color: #fff; border: 2px solid #fff; } html[data-theme="access"] .topbar .mkt.open { color: #000; background: #ffd400; border-color: #ffd400; }
+html[data-theme="access"] .card, html[data-theme="access"] .kpi, html[data-theme="access"] .list-item, html[data-theme="access"] .sheet { border: 2px solid #000; border-radius: 8px; box-shadow: none; }
+html[data-theme="access"] .card h3, html[data-theme="access"] .section-title { color: #000; font-weight: 800; font-size: 17px; }
+html[data-theme="access"] .hero { background: #000; color: #fff; border: 2px solid #000; border-radius: 8px; }
+html[data-theme="access"] .hero .big { color: #ffd400; font-weight: 800; } html[data-theme="access"] .hero .lbl, html[data-theme="access"] .hero small { color: #fff; }
+html[data-theme="access"] .hero .grid3 div { background: #1a1a1a; border: 1px solid #fff; border-radius: 6px; }
+html[data-theme="access"] .hero .gain { color: #7dff9e; } html[data-theme="access"] .hero .loss { color: #ff9aa8; }
+html[data-theme="access"] .btn, html[data-theme="access"] .chip, html[data-theme="access"] .seg button { min-height: 46px; border-radius: 8px; font-weight: 800; }
+html[data-theme="access"] .btn:not(.ghost):not(.danger) { background: #0033cc; color: #fff; border: 2px solid #000; }
+html[data-theme="access"] .btn.ghost, html[data-theme="access"] .chip { background: #fff; color: #000; border: 2px solid #000; }
+html[data-theme="access"] .chip.on, html[data-theme="access"] .seg button.on { background: #000; color: #ffd400; }
+html[data-theme="access"] :is(a, button, input, select, textarea, [tabindex]):focus-visible { outline: 4px solid #ff6a00; outline-offset: 2px; }
+html[data-theme="access"] .field input, html[data-theme="access"] .field select, html[data-theme="access"] .search { background: #fff; color: #000; border: 2px solid #000; border-radius: 8px; min-height: 46px; font-size: 18px; }
+html[data-theme="access"] .tbl th { background: #000; color: #fff; font-weight: 800; } html[data-theme="access"] .tbl td { border-bottom: 2px solid #000; }
+html[data-theme="access"] .gain { font-weight: 800; } html[data-theme="access"] .loss { font-weight: 800; }
+html[data-theme="access"] .drawer { background: #fff; border-right: 4px solid #000; }
+html[data-theme="access"] .drawer-nav button { min-height: 50px; font-weight: 700; } html[data-theme="access"] .drawer-nav button.active { background: #000; color: #ffd400; } html[data-theme="access"] .drawer-nav button.active svg { fill: #ffd400; }
+html[data-theme="access"] .bottom-nav { background: #fff; border-top: 4px solid #000; } html[data-theme="access"] .bottom-nav button { min-height: 56px; color: #000; font-weight: 800; } html[data-theme="access"] .bottom-nav button.on { background: #000; color: #ffd400; }
+html[data-theme="access"] .fab { background: #ffd400; color: #000; border: 3px solid #000; width: 60px; height: 60px; }
+html[data-theme="access"] .bar-fill, html[data-theme="access"] .fd-prog i { background: #0033cc; }
+
+/* ================= theme-picker previews ================= */
+.thp-saffron .thp-m { background: #fff8ec; } .thp-saffron .h { background: linear-gradient(100deg, #8c2f12, #e8870e); height: 22px; }
+.thp-saffron .c { background: linear-gradient(135deg, #8c2f12, #e8870e); border-radius: 12px; top: 30px; height: 38px; }
+.thp-saffron .l1, .thp-saffron .l2 { background: #f0dcc0; } .thp-saffron .s { background: #b4520a; border-radius: 50%; }
+.thp-slate .thp-m { background: #0f1720; } .thp-slate .h { background: #0b121a; border-bottom: 1px solid #263647; height: 22px; }
+.thp-slate .c { background: #17222e; border: 1px solid #263647; border-radius: 6px; top: 30px; height: 38px; }
+.thp-slate .l1, .thp-slate .l2 { background: #2dd4bf; opacity: .6; border-radius: 3px; } .thp-slate .s { background: #f59e0b; border-radius: 4px; }
+.thp-access .thp-m { background: #fff; border: 2px solid #000; } .thp-access .h { background: #000; border-bottom: 4px solid #ffd400; height: 24px; }
+.thp-access .c { background: #fff; border: 3px solid #000; border-radius: 6px; top: 32px; height: 36px; }
+.thp-access .l1, .thp-access .l2 { background: #000; height: 10px; border-radius: 2px; } .thp-access .s { background: #0033cc; border-radius: 4px; }

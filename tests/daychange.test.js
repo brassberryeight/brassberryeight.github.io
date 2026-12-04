@@ -17,7 +17,8 @@ check('prevClose null after JSON cache round-trip (the ₹39 L bug) -> 0', funct
   assert.strictEqual(C.stockMetrics(long, cached).dayChange, 0);
 });
 check('prevClose 0 -> 0', function () { assert.strictEqual(C.stockMetrics(long, q({ prevClose: 0 })).dayChange, 0); });
-check('stale quote -> 0', function () { assert.strictEqual(C.stockMetrics(long, q({ stale: true })).dayChange, 0); });
+check('stale quote from mid-session -> 0', function () { assert.strictEqual(C.stockMetrics(long, q({ stale: true, time: Date.parse(sess + 'T05:30:00Z') })).dayChange, 0); });
+check('stale quote with the closing price (refresh failed after close) still counts (2.19.8)', function () { assert.strictEqual(C.stockMetrics(long, q({ stale: true })).dayChange, 2000); });
 check('quote from an older session -> 0', function () { assert.strictEqual(C.stockMetrics(long, q({ time: tSess - 7 * 86400000 })).dayChange, 0); });
 check('paise vs rupees (prev 9800 vs price 100) -> excluded and flagged', function () { var m = C.stockMetrics(long, q({ prevClose: 9800 })); assert.strictEqual(m.dayChange, 0); assert.ok(m.dayFlag); });
 check('+30% day move -> excluded and flagged', function () { var m = C.stockMetrics(long, q({ price: 130, prevClose: 100 })); assert.strictEqual(m.dayChange, 0); assert.ok(m.dayFlag); });

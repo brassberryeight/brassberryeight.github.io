@@ -12,7 +12,7 @@ This small Worker forwards **only** those quote calls for **your** app. It store
   Breeze **secret key never reaches the relay**. (Optional: keep the secret on the relay instead, see below.)
 
 Routes: `GET /health`, `POST /breeze/session`, `POST /breeze/quotes`, `GET /nse/quote?symbol=RELIANCE`,
-`GET /bse/quote?scripcode=500325`, `GET /proxy?url=…` (NSE / BSE / Yahoo hosts only).
+`GET /bse/quote?scripcode=500325`, `GET /proxy?url=…` (NSE / BSE / Yahoo hosts, and since app 2.16.0 NCDEX + IBJA for the commodity ticker: redeploy `worker.js` to enable them).
 
 ## Deploy (free, about 5 minutes, no installs)
 

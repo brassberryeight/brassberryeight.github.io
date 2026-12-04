@@ -58,7 +58,7 @@
     var s = new Blob([bytes]).stream().pipeThrough(ctor);
     return new Response(s).arrayBuffer().then(function (b) { return new Uint8Array(b); });
   }
-  function gzip(bytes) { if (typeof CompressionStream === 'undefined') return Promise.resolve(null); return streamThrough(bytes, new CompressionStream('gzip')).catch(function () { return null; }); }
+  function gzip(bytes) { if (typeof CompressionStream === 'undefined') return Promise.resolve(null); try { return streamThrough(bytes, new CompressionStream('gzip')).catch(function () { return null; }); } catch (e) { return Promise.resolve(null); } }
   function gunzip(bytes) { if (typeof DecompressionStream === 'undefined') return Promise.reject(new Error('This browser cannot unpack compressed backups')); return streamThrough(bytes, new DecompressionStream('gzip')); }
 
   // Passphrase envelope: { fmt:'dugar-enc', v:1, alg, kdf, iter, salt, iv, ct, z } (z = 'gzip' when compressed)
@@ -266,7 +266,9 @@
   };
 
   window.Secure = {
-    crypto: { encryptText: encryptText, decryptText: decryptText, isEnvelope: isEnvelope, sha256Hex: sha256Hex, b64: b64, unb64: unb64, b64url: b64url, rand: rand, ITER: ITER },
+    crypto: { encryptText: encryptText, decryptText: decryptText, isEnvelope: isEnvelope, sha256Hex: sha256Hex, b64: b64, unb64: unb64, b64url: b64url, unb64url: unb64url, rand: rand, ITER: ITER,
+      // 2.9.0: primitives for the account key ring + Drive sync envelope (js/account.js)
+      deriveKey: deriveKey, importAes: importAes, aesEnc: aesEnc, aesDec: aesDec, gzip: gzip, gunzip: gunzip },
     vault: vaultApi,
     bio: bioApi
   };

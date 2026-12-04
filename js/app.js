@@ -1,4 +1,4 @@
-/* Dugar Portfolio - UI */
+/* Dugar MarketView - UI */
 (function () {
   'use strict';
   var C = window.Core;
@@ -6,7 +6,8 @@
   var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
   var UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
   var STATE_KEY = 'fp_state_v1', CACHE_KEY = 'fp_cache_v1';
-  var APP_VERSION = '2.8.2';
+  var APP_VERSION = '2.21.0';
+  var APP_NAME = 'Dugar MarketView', APP_FAMILY = 'Dugar Family';
   var Bridge = window.AndroidBridge || null;
   // Web build: no native bridge, so HTTP goes through js/net.js (CORS relays, queue, cache)
   var WEB = !(Bridge && Bridge.httpGet) && !!window.WebNet;
@@ -29,11 +30,54 @@
       // 2.7.0: one-time untouched copy of the 2.6 data before the v3 migration (main names / sub-folders, data style)
       try { if (!localStorage.getItem(STATE_KEY + '_pre27')) localStorage.setItem(STATE_KEY + '_pre27', raw); } catch (e) { }
     }
+    var preDebt = !!raw && !(S.settings && S.settings.debt2146);
     S = C.migrate(S);
-    // 2.4.0: exit confirmation is enforced for everyone (older 'smart' / 'confirm' / 'exit' choices are retired)
-    if ((S.settings.backAsk || 0) < 2 || S.settings.backMode !== 'ask') { S.settings.backAsk = 2; S.settings.backMode = 'ask'; }
-    C.setCustomBrokers(S.customBrokers || []);
-    S.names = S.names || {}; C.setNameMap(S.names);
+    if (S.settings && S.settings.hideAmtOpen) S.settings.hideAmt = true; // 2.18.0: privacy mode on every launch
+    // 2.14.6: untouched copy of the data before SGBs / bonds were moved out of stocks / Other > Gold
+    if (preDebt && S.settings.debt2146 && S.settings.debt2146.ids.length) { try { if (!localStorage.getItem(STATE_KEY + '_pre2146')) localStorage.setItem(STATE_KEY + '_pre2146', raw); localStorage.setItem(STATE_KEY, JSON.stringify(S)); } catch (e) { } }
+    C.setMfMap(S.mfCodeMap || {});
+    // 2.19.11: stocks imported with an ISIN (or a name like 'TRENT-EQTY') as symbol get their real NSE symbol
+    // from the built-in NSE list; the ISIN moves to h.isin. Yahoo had no data for 'INE....NS'.
+    (function () {
+      var M = window.ISIN_NSE || {}, ch = 0, isIsin = function (v) { return /^IN[A-Z0-9]{9}\d$/.test(String(v || '').trim().toUpperCase()); };
+      (S.holdings || []).forEach(function (h) {
+        if (h.type !== 'stock') return;
+        var sy = String(h.symbol || '').trim().toUpperCase();
+        var isin = String(h.isin || (isIsin(sy) ? sy : '')).trim().toUpperCase();
+        if (!isin || !M[isin]) return;
+        if (!h.isin) { h.isin = isin; ch = 1; }
+        if (h.symbolManual) return;
+        if (isIsin(sy) || (/[^A-Z0-9&-]|-EQTY$|-EQ$/.test(sy) && sy !== M[isin])) { h.symbol = M[isin]; h.exchange = 'NSE'; ch = 1; }
+      });
+      if (ch) { try { localStorage.setItem(STATE_KEY, JSON.stringify(S)); } catch (e) { } }
+    })();
+    // 2.19.12: fill ISIN + BSE code from the built-in BSE / NSE lists; a stock not on NSE is priced by its BSE code
+    // (Yahoo CODE.BO). Symbols like a BSE ticker or a 6-digit code are resolved too. Typed (manual) symbols are kept.
+    (function () {
+      var ch = 0, isIsin = function (v) { return /^IN[A-Z0-9]{9}\d$/.test(String(v || '').trim().toUpperCase()); };
+      (S.holdings || []).forEach(function (h) {
+        if (h.type !== 'stock') return;
+        var sy = String(h.symbol || '').trim().toUpperCase();
+        var info = C.listedInfo(h.isin) || C.listedInfo(h.bseCode) || C.listedInfo(sy) || C.listedInfo(h.name) || C.listedByName(h.name) || C.listedByName(sy);
+        if (!info) return;
+        if (!isIsin(h.isin)) { h.isin = info.isin; ch = 1; }
+        if (!/^\d{6}$/.test(String(h.bseCode || '')) && info.bseCode) { h.bseCode = info.bseCode; ch = 1; }
+        if (!h.bseSymbol && info.bseTicker) { h.bseSymbol = info.bseTicker; ch = 1; }
+        if (h.symbolManual) return;
+        // NSE: SYMBOL (Yahoo SYMBOL.NS); BSE only: BSE ticker (Yahoo TICKER.BO, e.g. ANDHRAPET.BO), the code stays in h.bseCode
+        var want = info.nse || info.bseTicker || info.bseCode, ex = info.nse ? 'NSE' : 'BSE';
+        if (want && C.yahooSymbol(sy, h.exchange) !== info.yahoo) { h.symbol = want; h.exchange = ex; ch = 1; }
+      });
+      if (ch) { try { localStorage.setItem(STATE_KEY, JSON.stringify(S)); } catch (e) { } }
+    })();
+    // 2.8.2: FDs are grouped Person > Bank; every FD keeps a short bank name derived from its bank field
+    if (window.FdGroup && FdGroup.migrateFds(S)) { try { localStorage.setItem(STATE_KEY, JSON.stringify(S)); } catch (e) { } }
+    // 2.13.10: exit confirmation is shown on every exit attempt.
+    S.settings.backAsk = 0;
+    S.settings.backMode = 'none';
+    C.setCustomBrokers(S.customBrokers || []); C.setExtraHolidays(S.settings && S.settings.extraHolidays);
+    if (window.ThemeOpts) ThemeOpts.sanitize(S.settings); // 2.13.0: unknown font / pattern / style values fall back to the theme
+    S.names = S.names || {}; C.setNameMap(S.names); S.isinSym = S.isinSym || {}; C.setIsinMap(S.isinSym);
     if (S.settings.breadthView === 'color') S.settings.breadthView = 'table';
     // give every portfolio its own colour (older imports reused an 8-colour palette)
     var usedC = {};
@@ -43,17 +87,25 @@
     });
     try { CACHE = JSON.parse(localStorage.getItem(CACHE_KEY)) || {}; } catch (e) { CACHE = {}; }
     CACHE.quotes = CACHE.quotes || {}; CACHE.navs = CACHE.navs || {}; CACHE.news = CACHE.news || {};
+    // 2.10.1: broker fund codes (Angel One 0P0001RK6R...) saved as stocks are mutual funds: checked on every open (all folders)
+    mfReclassify(raw);
   }
   function save() {
     try { localStorage.setItem(STATE_KEY, JSON.stringify(S)); }
     catch (e) { toast('Could not save: device storage is full'); }
+    acctChanged(); // 2.9.0: queue an encrypted upload to Google Drive
   }
   var cacheTimer;
   function saveCache() {
     clearTimeout(cacheTimer);
     cacheTimer = setTimeout(function () {
       try { localStorage.setItem(CACHE_KEY, JSON.stringify(CACHE)); }
-      catch (e) { CACHE.news = {}; try { localStorage.setItem(CACHE_KEY, JSON.stringify(CACHE)); } catch (e2) { } }
+      catch (e) {
+        // 2.19.10: storage full (three apps share this site's storage): drop what can be fetched again, keep the prices
+        CACHE.news = {}; CACHE.charts = {};
+        Object.keys(CACHE.candles || {}).forEach(function (k) { var L = CACHE.candles[k], ks = Object.keys(L).sort(); while (ks.length > 10) delete L[ks.shift()]; });
+        try { localStorage.setItem(CACHE_KEY, JSON.stringify(CACHE)); } catch (e2) { try { console.warn('cache not saved: storage full'); } catch (e3) { } }
+      }
     }, 300);
   }
 
@@ -69,7 +121,12 @@
     } catch (e) { text = ''; }
     if (ok && status >= 200 && status < 300) p.res(text); else p.rej(new Error('HTTP ' + status + (text && status ? '' : ' ' + text.slice(0, 120))));
   };
-  function httpGet(url, headers) {
+  // 2.17.0: fund search reads the saved AMFI scheme list (js/mflist.js) first; mfapi.in only when nothing matches
+  function mfSearchText(q) {
+    var online = function (x) { return httpGet('https://api.mfapi.in/mf/search?q=' + encodeURIComponent(x)); };
+    return window.MFLIST ? window.MFLIST.searchText(q, online) : online(q);
+  }
+  function httpGet(url, headers, hopts) {
     headers = Object.assign({ 'User-Agent': UA, 'Accept': 'application/json,text/plain,application/xml,*/*', 'Accept-Language': 'en-IN,en;q=0.9' }, headers || {});
     if (Bridge && Bridge.httpGet) {
       return new Promise(function (res, rej) {
@@ -79,23 +136,26 @@
         setTimeout(function () { if (pending[id]) { delete pending[id]; rej(new Error('Timeout')); } }, 35000);
       });
     }
-    if (WEB) return window.WebNet.get(url, { ttl: webTtl(url) });
+    if (WEB) return window.WebNet.get(url, { ttl: webTtl(url), pri: !!(hopts && hopts.pri) }); // 2.19.1: pri = the user is waiting on it
     return fetch(url).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); });
   }
   // in-memory response cache lifetimes for the web network layer
   function quoteTtl() { return C.isMarketOpen() ? (WEB ? 5 * 60000 : 60000) : 15 * 60000; }
   function webTtl(url) {
     if (/news\.google\.com/.test(url)) return 3 * 3600000;
+    if (/\/v8\/finance\/chart\/[^?]*\?range=5d&interval=5m/.test(url)) return C.isMarketOpen() ? 60000 : 10 * 60000; // 2.19.3: Home hero chart
     if (/\/v[78]\/finance\/(chart|spark)/.test(url)) return /range=1d&/.test(url) ? Math.min(quoteTtl(), 60000) : 30 * 60000;
     if (/\/finance\/search|mfapi\.in\/mf\/search/.test(url)) return 10 * 60000;
     if (/mfapi\.in|amfiindia/.test(url)) return 30 * 60000;
+    if (/screener\.in\/company\//.test(url)) return 30 * 60000;
     if (/nseindia\.com\/api\/(quote|NextApi)|getScripHeaderData/.test(url)) return 60000;
     if (/getQouteSearch/.test(url)) return 24 * 3600000;
     return 0;
   }
-  function yahoo(path) {
-    return httpGet('https://query1.finance.yahoo.com' + path).catch(function () {
-      return httpGet('https://query2.finance.yahoo.com' + path);
+  function yahoo(path, pri) {
+    var o = pri ? { pri: true } : null;
+    return httpGet('https://query1.finance.yahoo.com' + path, null, o).catch(function () {
+      return httpGet('https://query2.finance.yahoo.com' + path, null, o);
     });
   }
   function pool(items, n, fn) {
@@ -112,12 +172,22 @@
     S.holdings.forEach(function (h) { if (h.type === 'stock' && h.symbol) set[C.yahooSymbol(h.symbol, h.exchange)] = 1; });
     return Object.keys(set);
   }
+  // 2.19.6: one network request per symbol at a time; screens asking for the same quote share it
+  var quoteInflight = {};
   function fetchQuote(ys) {
+    if (quoteInflight[ys]) return quoteInflight[ys];
+    var p = fetchQuoteNet(ys);
+    quoteInflight[ys] = p;
+    var done = function () { if (quoteInflight[ys] === p) delete quoteInflight[ys]; };
+    p.then(done, done);
+    return p;
+  }
+  function fetchQuoteNet(ys) {
     return yahoo('/v8/finance/chart/' + encodeURIComponent(ys) + '?range=1d&interval=1d').then(function (t) {
       var q = C.parseYahooChart(t); delete q.series; q.ts = Date.now(); q.src = 'yahoo';
       var old = CACHE.quotes[ys];
       if (old && (old.src === 'nse' || old.src === 'bse') && old.time >= q.time) { q.price = old.price; q.time = old.time; q.src = old.src; q.exCode = old.exCode; q.via = old.via; }
-      CACHE.quotes[ys] = q; return q;
+      CACHE.quotes[ys] = q; logCandle(ys); return q;
     });
   }
   // Web: batch quotes through Yahoo spark (20 symbols per request = Yahoo's max) to stay inside relay rate limits.
@@ -136,7 +206,8 @@
       if (isFinite(old.dayHigh)) { np.dayHigh = old.dayHigh; np.dayLow = old.dayLow; }
     }
     delete np.stale; delete np.series;
-    CACHE.quotes[s] = np;
+    if (!isFinite(np.open) && isFinite(old.open) && old.time && np.time && istDayKey(old.time) === istDayKey(np.time)) np.open = old.open;
+    CACHE.quotes[s] = np; logCandle(s);
   }
   function sparkBatch(b) {
     var qs = 'symbols=' + b.map(encodeURIComponent).join(',') + '&range=1d&interval=1d';
@@ -159,37 +230,93 @@
       }).then(function () { return failed; });
     }
     return round(batches).then(function (f) { return f.length ? round(f) : f; }).then(function (f) { return f.length ? round(f) : f; }).then(function () {
-      var missing = syms.filter(function (s) { return !got[s]; });
+      var dsy = debtSymbols();
+      // 2.14.6: Yahoo has no SGB / bond quotes ("No data found"), so they get no one-by-one retry; NSE / BSE price them
+      var missing = syms.filter(function (s) { return !got[s] && dsy.indexOf(s) < 0; });
       var errs = 0;
       return pool(missing.slice(0, 25), 2, function (s) {
         return fetchQuote(s).then(function () { got[s] = 1; delete CACHE.quotes[s].stale; tick(); }, function () { errs++; });
       }).then(function () {
         var still = syms.filter(function (s) { return !got[s]; });
-        still.forEach(function (s) { if (CACHE.quotes[s]) CACHE.quotes[s].stale = true; });
+        // 2.19.8: a quote NSE / BSE gave in the last 30 minutes is fresh, even when Yahoo failed for it
+        still.forEach(function (s) { var cq = CACHE.quotes[s]; if (cq && !((cq.src === 'nse' || cq.src === 'bse') && Date.now() - (+cq.ts || 0) < 30 * 60000)) cq.stale = true; });
+        still = still.filter(function (s) { return CACHE.quotes[s] && CACHE.quotes[s].stale || !CACHE.quotes[s]; });
         CACHE.quoteStatus = { t: Date.now(), total: syms.length, ok: syms.length - still.length, failed: still };
         quoteProgress = null;
         return still.length;
       });
     });
   }
+  // 2.14.5: '/latest' has only one NAV, so funds never had a previous NAV (no day change). Ask for the last 14 days
+  // (startDate / endDate, IST dates) to get the previous NAV too; fall back to '/latest', keeping a cached NAV of the
+  // NAV day just before (<= 7 days older) as the previous NAV.
   function fetchNav(code) {
-    return httpGet('https://api.mfapi.in/mf/' + encodeURIComponent(code) + '/latest').then(function (t) {
-      var n = C.parseMfLatest(t); n.ts = Date.now(); CACHE.navs[code] = n; return n;
-    });
+    var u = 'https://api.mfapi.in/mf/' + encodeURIComponent(code), now = Date.now();
+    return httpGet(u + '?startDate=' + istDayKey(now - 14 * 86400000) + '&endDate=' + istDayKey(now)).then(function (t) { return C.parseMfLatest(t); })
+      .catch(function () {
+        return httpGet(u + '/latest').then(function (t) {
+          var n = C.parseMfLatest(t); n.prevNav = amfiPrevNav(CACHE.navs[code], n); return n;
+        });
+      })
+      .then(function (n) { n.ts = Date.now(); CACHE.navs[code] = n; return n; });
   }
-  // 2.8.0: AMFI has no previous NAV; use the cached one only when it is the NAV of the trading day just before (within 5 days)
+  var sipUpdatePromise = null;
+  var sipLastCheckAt = 0;
+  function processMfSips(notify) {
+    if (sipUpdatePromise) return sipUpdatePromise;
+    if (!notify && Date.now() - sipLastCheckAt < 3600000) return Promise.resolve();
+    var active = S.holdings.filter(function (h) { return h.type === 'mf' && h.sipActive && h.schemeCode; });
+    var codes = active.map(function (h) { return String(h.schemeCode); }).filter(function (code, i, all) { return all.indexOf(code) === i; });
+    if (!codes.length) return Promise.resolve();
+    sipLastCheckAt = Date.now();
+    var added = 0, failed = [];
+    sipUpdatePromise = codes.reduce(function (chain, code) {
+      return chain.then(function () {
+        return httpGet('https://api.mfapi.in/mf/' + encodeURIComponent(code)).then(function (text) {
+          var response = JSON.parse(text), history = response && response.data;
+          if (!Array.isArray(history)) throw new Error('No historical NAV data returned');
+          active.filter(function (h) { return String(h.schemeCode) === code; }).forEach(function (h) {
+            var result = C.applyMfSipSchedule(h, history, istDayKey());
+            if (result.added) added += result.added;
+          });
+        }).catch(function (error) { failed.push({ code: code, message: error.message || 'NAV lookup failed' }); });
+      });
+    }, Promise.resolve()).then(function () {
+      sipUpdatePromise = null;
+      if (added) {
+        save();
+        if (notify) toast(added + ' SIP installment' + (added === 1 ? '' : 's') + ' added using historical NAV');
+        render(true);
+      }
+      failed.forEach(function (error) { toast('SIP NAV update failed for scheme ' + error.code + ': ' + error.message); });
+    }, function (error) { sipUpdatePromise = null; throw error; });
+    return sipUpdatePromise;
+  }
+  // 2.8.0: AMFI has no previous NAV; use the cached one only when it is the NAV of the trading day just before
+  // (2.14.5: within 7 days, e.g. a long weekend + holiday)
   function amfiPrevNav(old, cur) {
     if (!old || !(old.nav > 0)) return NaN;
     var ko = C.navDayKey(old.date), kn = C.navDayKey(cur.date);
     if (!ko || !kn) return NaN;
     if (ko === kn) return old.prevNav > 0 ? old.prevNav : NaN;
     var gap = (Date.parse(kn) - Date.parse(ko)) / 86400000;
-    return gap > 0 && gap <= 5 ? old.nav : NaN;
+    return gap > 0 && gap <= 7 ? old.nav : NaN;
+  }
+  // the newest NAV day that can exist: the last weekday before today (IST); AMCs publish a day's NAV that night
+  function navExpectedKey() {
+    // 2.18.0: skips NSE / BSE holidays as well as weekends (no NAV is published for a closed day)
+    return C.prevWeekdayKey(new Date(Date.now() + 5.5 * 3600000).toISOString().slice(0, 10));
   }
   function fetchAmfi(codes) {
     return httpGet('https://www.amfiindia.com/spages/NAVAll.txt').then(function (t) {
       var m = C.parseAmfiNav(t, codes);
-      Object.keys(m).forEach(function (c) { m[c].ts = Date.now(); m[c].prevNav = amfiPrevNav(CACHE.navs[c], m[c]); CACHE.navs[c] = m[c]; });
+      Object.keys(m).forEach(function (c) {
+        var old = CACHE.navs[c];
+        // 2.17.1: never replace a newer NAV with an older one
+        if (old && C.navDayKey(old.date) && C.navDayKey(m[c].date) && C.navDayKey(m[c].date) < C.navDayKey(old.date)) { delete m[c]; return; }
+        if (old && C.navDayKey(old.date) === C.navDayKey(m[c].date)) { m[c].prevNav = old.prevNav; } else m[c].prevNav = amfiPrevNav(old, m[c]);
+        m[c].ts = Date.now(); CACHE.navs[c] = m[c];
+      });
       return m;
     });
   }
@@ -203,13 +330,25 @@
   function isBseScrip(h) { return (h.exchange || 'NSE') === 'BSE' || /^\d{6}$/.test(exSym(h)); }
   // NSE: the new site API (getSymbolData) first, the classic quote-equity API second (the latter is Akamai-blocked on public relays)
   function nseQuote(h) {
-    var sym = encodeURIComponent(exSym(h));
-    return httpGet('https://www.nseindia.com/api/NextApi/apiClient/GetQuoteApi?functionName=getSymbolData&marketType=N&series=EQ&symbol=' + sym).then(function (t) { return C.parseNseQuote(t); })
+    var sym = encodeURIComponent(exSym(h)), ser = C.isSgb(h) ? 'GB' : (h.nseSeries || 'EQ'); // 2.14.6: SGBs trade in NSE series GB
+    return httpGet('https://www.nseindia.com/api/NextApi/apiClient/GetQuoteApi?functionName=getSymbolData&marketType=N&series=' + ser + '&symbol=' + sym).then(function (t) { return C.parseNseQuote(t); })
       .catch(function () { return httpGet('https://www.nseindia.com/api/quote-equity?symbol=' + sym).then(function (t) { return C.parseNseQuote(t); }); });
+  }
+  // 2.19.12: the four codes of a stock: NSE symbol (Yahoo .NS), BSE code (number), BSE symbol (Yahoo .BO), ISIN
+  function stockCodes(h) {
+    var i = C.listedInfo(h.isin) || C.listedInfo(h.bseCode) || C.listedInfo(h.symbol) || C.listedInfo(h.name) || C.listedByName(h.name) || C.listedByName(h.symbol) || {};
+    var sy = C.cleanSymbol(h.symbol || ''), nse = i.nse || ((h.exchange || 'NSE') !== 'BSE' && sy && !/^\d{6}$/.test(sy) && !/^IN[A-Z0-9]{10}$/.test(sy) ? sy : '');
+    var bt = h.bseSymbol || i.bseTicker || ((h.exchange === 'BSE' && sy && !/^\d{6}$/.test(sy)) ? sy : '');
+    return { nse: nse, yNs: nse ? nse + '.NS' : '', bseCode: h.bseCode || i.bseCode || '', bseSym: bt, yBo: bt ? bt + '.BO' : '', isin: h.isin || i.isin || '' };
+  }
+  function stockCodesHtml(h, inline) {
+    var c = stockCodes(h), cell = function (k, v) { return '<div><div class="muted small">' + k + '</div><b>' + esc(v || '—') + '</b></div>'; };
+    return '<div class="' + (inline ? '' : 'card') + '" style="' + (inline ? 'margin:8px 0;padding-top:8px;border-top:1px solid var(--line, rgba(128,128,128,.25))' : '') + '"><div class="muted small" style="margin-bottom:6px">Codes</div><div class="grid2">' + cell('NSE symbol', c.nse) + cell('Yahoo NSE', c.yNs) + cell('BSE code', c.bseCode) + cell('BSE symbol', c.bseSym) + cell('Yahoo BSE', c.yBo) + cell('ISIN', c.isin) + '</div></div>';
   }
   function bseCode(h) {
     CACHE.bse = CACHE.bse || {};
     var key = exSym(h);
+    if (/^\d{6}$/.test(C.cleanSymbol(h.bseCode || ''))) return Promise.resolve(C.cleanSymbol(h.bseCode));
     if (/^\d{6}$/.test(key)) return Promise.resolve(key);
     if (CACHE.bse[key]) return Promise.resolve(CACHE.bse[key]);
     var q = h.isin || key;
@@ -217,6 +356,49 @@
       var code = C.parseBseSearch(t, key, h.isin);
       if (!code) throw new Error('BSE code not found for ' + key);
       CACHE.bse[key] = code; saveCache(); return code;
+    });
+  }
+  // 2.15.0: fill missing ISIN and BSE scrip code of every stock from BSE's search (one lookup gives both).
+  // A valid ISIN / code already saved is kept; only empty or malformed ones are filled. Found codes are cached.
+  var CODEFILL = { running: false, lastAuto: 0 };
+  function lookupCodes(h) {
+    CACHE.codes = CACHE.codes || {};
+    var key = exSym(h), okIsin = /^IN[A-Z0-9]{10}$/.test(String(h.isin || '').toUpperCase());
+    var ck = okIsin ? String(h.isin).toUpperCase() : key;
+    if (CACHE.codes[ck]) return Promise.resolve(CACHE.codes[ck]);
+    var tries = [okIsin ? h.isin : null, /^\d{6}$/.test(key) ? key : null, key, h.name].filter(function (q, i, a) { return q && a.indexOf(q) === i; });
+    function next(i) {
+      if (i >= tries.length) return Promise.reject(new Error('not found'));
+      return httpGet('https://api.bseindia.com/Msource/1D/getQouteSearch.aspx?Type=EQ&text=' + encodeURIComponent(tries[i]) + '&flag=site').then(function (t) {
+        var o = C.parseBseSearchFull(t, key, okIsin ? String(h.isin).toUpperCase() : '');
+        if (!o && /^\d{6}$/.test(key)) { var all = C.parseBseSearchFull(t, '', ''); if (all && all.code === key) o = all; }
+        if (!o) return next(i + 1);
+        CACHE.codes[ck] = o; return o;
+      }, function () { return next(i + 1); });
+    }
+    return next(0);
+  }
+  function fillCodes(opts) {
+    opts = opts || {};
+    if (CODEFILL.running) return Promise.resolve(null);
+    var todo = S.holdings.filter(C.needsCodes);
+    if (!todo.length) { if (opts.manual) toast('All stocks already have ISIN and BSE code'); return Promise.resolve({ filled: 0, missing: 0 }); }
+    CODEFILL.running = true;
+    var filled = 0, missing = [];
+    if (opts.manual) toast('Looking up ISIN / BSE codes for ' + todo.length + ' stocks…');
+    return pool(todo, 2, function (h) {
+      return lookupCodes(h).then(function (o) {
+        var ch = false;
+        if (!/^IN[A-Z0-9]{10}$/.test(String(h.isin || '').toUpperCase()) && o.isin) { h.isin = o.isin; ch = true; }
+        if (!/^\d{6}$/.test(String(h.bseCode || '').trim()) && o.code) { h.bseCode = o.code; ch = true; }
+        if (ch) filled++;
+        if (C.needsCodes(h)) missing.push(h);
+      }, function () { missing.push(h); });
+    }).then(function () {
+      CODEFILL.running = false; saveCache();
+      if (filled) { save(); render(true); }
+      if (opts.manual) toast(filled + ' stocks updated' + (missing.length ? ' · ' + missing.length + ' not found online (delisted / suspended?)' : ''));
+      return { filled: filled, missing: missing.length };
     });
   }
   function bseQuote(h) {
@@ -244,10 +426,26 @@
     if (typeof q.prevClose === 'number' && q.prevClose > 0) nq.prevClose = q.prevClose;
     else if (!(old.time && q.time && istDayKey(old.time) === istDayKey(q.time))) nq.prevClose = NaN; // 2.8.0: no stale previous close
     if (isFinite(q.dayHigh)) { nq.dayHigh = q.dayHigh; nq.dayLow = q.dayLow; }
+    if (isFinite(q.open) && q.open > 0) nq.open = q.open; else if (!(old.time && q.time && istDayKey(old.time) === istDayKey(q.time))) nq.open = NaN;
+    if (isFinite(q.volume) && q.volume > 0) nq.volume = q.volume;
     if (isFinite(q.high52)) { nq.high52 = q.high52; nq.low52 = q.low52; }
     if (!nq.name && q.name) nq.name = q.name;
+    if (q.isin) nq.isin = q.isin;
     delete nq.stale;
-    CACHE.quotes[ys] = nq;
+    CACHE.quotes[ys] = nq; logCandle(ys);
+  }
+  // 2.19.1: keep each day's real candle (open / high / low / close / volume) from exchange quotes for the scans: { ys: { day: [o,h,l,c,v] } }; 2.19.6: last 60 days
+  var CANDLE_DAYS = 60;
+  function logCandle(ys) {
+    var q = CACHE.quotes[ys];
+    if (!q || !(q.price > 0) || !q.time) return;
+    var d = istDayKey(q.time), wd = new Date(Date.parse(d + 'T00:00:00Z')).getUTCDay();
+    if (wd === 0 || wd === 6 || (window.Holidays && Holidays.isHoliday(d))) return;
+    var L = (CACHE.candles = CACHE.candles || {})[ys] || (CACHE.candles[ys] = {});
+    var old = L[d] || [], pos = function (v) { return isFinite(v) && v > 0 ? +v : null; };
+    // a close-only quote keeps the open / high / low / volume already saved for that day
+    L[d] = [pos(q.open) || old[0] || null, pos(q.dayHigh) || old[1] || null, pos(q.dayLow) || old[2] || null, +q.price, pos(q.volume) || old[4] || null];
+    var ks = Object.keys(L).sort(); while (ks.length > CANDLE_DAYS) delete L[ks.shift()];
   }
   function exchangeBudget() {
     if (!WEB) return 300;
@@ -258,7 +456,7 @@
     if (!S.settings.liveExchange) return [];
     var ttl = force ? 30000 : quoteTtl(), seen = {}, list = [];
     C.summarize(S, ctx(), {}).rows.forEach(function (r) {
-      if (r.type !== 'stock' || !r.h.symbol) return;
+      if (!(r.type === 'stock' || ((r.cls === 'sgb' || r.cls === 'bond') && !r.m.legacy && !r.m.matured)) || !r.h.symbol) return;
       var ys = C.yahooSymbol(r.h.symbol, r.h.exchange);
       if (seen[ys]) { seen[ys].v += Math.abs(r.m.marketValue || 0); return; }
       seen[ys] = { ys: ys, h: r.h, v: Math.abs(r.m.marketValue || 0) }; list.push(seen[ys]);
@@ -325,6 +523,13 @@
       }
     }).then(function () { LIVE.running = false; LIVE.lastRun = Date.now(); saveCache(); return LIVE.ok; }, function (e) { LIVE.running = false; throw e; });
   }
+  function refreshDashboardPriceStatus() {
+    var hs = $('.hero-status');
+    if (hs && tab === 'dashboard') {
+      hs.innerHTML = priceStatusHtml(C.summarize(S, ctx(), scopeOpts()));
+      $$('[data-act="unpriced"]', hs).forEach(function (n) { n.onclick = showUnpriced; });
+    }
+  }
   // "NSE live · 3:41 PM" / "BSE · 27 Nov, 4:00 PM" / "Yahoo ~15m · 3:26 PM"
   function clockIST(ms) {
     if (!ms) return '—';
@@ -346,7 +551,7 @@
   function refreshAll(opts) {
     opts = opts || {};
     if (refreshing) return Promise.resolve();
-    var syms = stockSymbols();
+    var syms = stockSymbols().concat(debtSymbols().filter(function (s) { return stockSymbols().indexOf(s) < 0; })); // 2.14.6: listed SGBs / bonds
     if (WEB) {
       // respect cache lifetimes: 5 min in market hours, 15 min otherwise; a manual refresh still skips quotes < 20 s old
       var ttl = opts.force ? 20000 : quoteTtl();
@@ -362,26 +567,35 @@
     }
     refreshing = true; $('#btnRefresh').classList.add('spin');
     var errs = 0;
-    var onProg = function () { var hs = $('.hero-status'); if (hs && tab === 'dashboard') { hs.innerHTML = priceStatusHtml(C.summarize(S, ctx(), scopeOpts())); $$('[data-act="unpriced"]', hs).forEach(function (n) { n.onclick = showUnpriced; }); } };
+    var onProg = refreshDashboardPriceStatus;
     if (WEB) loadIndices(opts.force);
     var p1 = WEB ? fetchQuotesWeb(syms, onProg).then(function (n) { errs += n; }, function () { errs += syms.length; })
       : pool(syms, 4, function (s) { return fetchQuote(s).catch(function () { errs++; }); });
     var p2 = pool(navCodes, 4, function (c) { return fetchNav(c).catch(function () { return 'fail:' + c; }); }).then(function (res) {
       var failed = res.filter(function (r) { return typeof r === 'string'; }).map(function (r) { return r.slice(5); });
       if (failed.length) return fetchAmfi(failed).catch(function () { errs++; });
+    }).then(function () {
+      // 2.17.1: mfapi.in is often a day behind AMFI (at night it still had the day-before NAV). When a fund's NAV is
+      // older than the last weekday's, read AMFI's NAVAll once and take its NAV where it is newer.
+      var want = navExpectedKey(), stale = codes.filter(function (c) { var n = CACHE.navs[c]; return n && C.navDayKey(n.date) && C.navDayKey(n.date) < want; });
+      if (stale.length) return fetchAmfi(stale).catch(function () { });
     });
     // 2.6: your API keys run alongside Yahoo / NAVs (they do not wait for the public relays)
     var p0 = refreshLive(opts.force).then(function (n) { if (n) render(true); }, function () { });
     return Promise.all([p0, p1, p2]).then(function () {
       render(true);
       return refreshExchange(opts.force).catch(function () { });
-    }).then(function () {
+    }).then(function (exchangeUpdated) {
       CACHE.lastRefresh = Date.now(); saveCache();
+      if (exchangeUpdated) render(true);
+      // 2.15.0: quietly fill missing ISIN / BSE codes (at most every 6 h; new imports get theirs on the next refresh)
+      if (Date.now() - CODEFILL.lastAuto > 6 * 3600000 && S.holdings.some(C.needsCodes)) { CODEFILL.lastAuto = Date.now(); fillCodes().catch(function () { }); }
+      else refreshDashboardPriceStatus();
       refreshing = false; $('#btnRefresh').classList.remove('spin');
       resolveStockNames().catch(function () { });
+      resolveIsinTickers().catch(function () { });
       if (opts.force) toast(errs ? ('Updated (' + errs + ' failed' + (WEB ? ', price relay busy – try again in a minute' : '') + ')') : 'Prices updated');
       else if (errs && WEB && !refreshAll._warned) { refreshAll._warned = 1; toast('Some prices could not be loaded (relay busy). Showing last known values.'); }
-      render(true);
     });
   }
 
@@ -401,7 +615,7 @@
     return true;
   }
   function resolveStockNames() {
-    S.names = S.names || {}; C.setNameMap(S.names);
+    S.names = S.names || {}; C.setNameMap(S.names); S.isinSym = S.isinSym || {}; C.setIsinMap(S.isinSym);
     var changed = false, todo = [], seen = {};
     S.holdings.forEach(function (h) {
       if (h.type !== 'stock') return;
@@ -435,8 +649,45 @@
     return nameJob;
   }
 
+  // 2.19.9: stocks whose symbol is only an ISIN (some broker statements) had no Yahoo price, so they showed
+  // "valued at cost" / no change today. Look up the NSE (else BSE) ticker for each ISIN once and keep it in
+  // S.isinSym; Core.yahooSymbol then prices the holding through that ticker. The holding itself is not changed,
+  // so statement re-imports still match it.
+  var isinJob = null;
+  function resolveIsinTickers() {
+    S.isinSym = S.isinSym || {}; C.setIsinMap(S.isinSym);
+    if (isinJob) return isinJob;
+    CACHE.isinMiss = CACHE.isinMiss || {};
+    var todo = [], seen = {};
+    S.holdings.forEach(function (h) {
+      if (h.type !== 'stock' || C.debtKind(h)) return;
+      var k = C.cleanSymbol(h.symbol || '');
+      if (!C.isIsin(k) || S.isinSym[k] || seen[k]) return;
+      var t = CACHE.isinMiss[k]; if (t && Date.now() - t < 24 * 3600000) return;
+      seen[k] = 1; todo.push(k);
+    });
+    if (!todo.length) return Promise.resolve(0);
+    var found = 0;
+    isinJob = pool(todo.slice(0, 60), 1, function (k) {
+      return yahoo('/v1/finance/search?q=' + encodeURIComponent(k) + '&quotesCount=6&newsCount=0').then(function (t) {
+        var r = C.parseYahooSearch(t).filter(function (x) { return /\.(NS|BO)$/.test(x.yahoo); });
+        var pick = r.filter(function (x) { return /\.NS$/.test(x.yahoo); })[0] || r[0];
+        if (!pick) throw new Error('not found');
+        S.isinSym[k] = String(pick.yahoo).toUpperCase(); found++;
+      }).catch(function () { CACHE.isinMiss[k] = Date.now(); });
+    }).then(function () {
+      isinJob = null; saveCache();
+      if (found) { save(); refreshAll({ force: true }); }
+      return found;
+    }, function () { isinJob = null; return found; });
+    return isinJob;
+  }
+
   // ---------------- UI shell ----------------
   var tab = 'dashboard';
+  var stockAnalysisTicker = '', stockAnalysisData = null, stockAnalysisFund = null, stockAnalysisLoading = false, stockAnalysisFundLoading = false, stockAnalysisError = '', stockAnalysisRequest = 0, stockAnalysisScores = {};
+  var candleFilter = 'all', candleScanLoading = false, candleScanError = '', candleScanResults = [], candleScanRequest = 0, candleScanDone = false;
+  var fundamentalSection = 'stock';
   var memberFilter = '';   // one folder (account) id, or ''
   var personFilter = '';   // one person id (all of that person's folders), or ''
   function person(id) { return (S.persons || []).filter(function (p) { return p.id === id; })[0]; }
@@ -446,9 +697,13 @@
   // 2.6: asset-class view filter ('' = all, 'stock', 'mf', 'fd'), combinable with the person / folder filter.
   // The Stocks, Mutual funds and Fixed deposits screens are one class already, so they ignore it.
   var clsFilter = '';
-  var VIEW_CLS = [['', 'All'], ['stock', '📈 Stocks'], ['mf', '🧺 Mutual funds'], ['fd', '🏦 FDs']];
-  function viewClsLabel(c) { return ({ stock: 'Stocks', mf: 'Mutual funds', fd: 'FDs', other: 'Other' })[c] || 'All assets'; }
-  function clsApplies() { return !!clsFilter && tab !== 'stocks' && tab !== 'mfs' && tab !== 'fds'; }
+  var VIEW_CLS0 = [['', 'All'], ['stock', '📈 Stocks'], ['mf', '🧺 Mutual funds'], ['fd', '🏦 FDs'], ['sgb', '🪙 SGBs'], ['bond', '📜 Bonds']];
+  var VIEW_CLS = VIEW_CLS0;
+  // 2.14.6: SGBs / Bonds only when held or ticked in Settings
+  function viewClsList() { return VIEW_CLS0.filter(function (c) { return (c[0] !== 'sgb' && c[0] !== 'bond') || debtShown(c[0]); }); }
+  function viewClsLabel(c) { return ({ stock: 'Stocks', mf: 'Mutual funds', fd: 'FDs', sgb: 'SGBs', bond: 'Bonds', other: 'Other' })[c] || 'All assets'; }
+  function oneClassTab(t) { return t === 'stocks' || t === 'mfs' || t === 'fds' || t === 'sgbs' || t === 'bonds'; }
+  function clsApplies() { return !!clsFilter && !oneClassTab(tab); }
   function scopeOpts(cardCls) {
     var o = memberFilter ? { memberId: memberFilter } : (personFilter ? { memberIds: scopeIds() } : {});
     var c = cardCls !== undefined && cardCls !== null && cardCls !== 'inherit' ? cardCls : (clsApplies() ? clsFilter : '');
@@ -501,39 +756,141 @@
     // 2.8.0: Atom (fintech kit: charcoal header band, white rounded cards, mint-to-teal accents, Poppins) and
     // Gadget (shop kit: deep navy panels, white cards, green buttons, orange / purple icon chips, pill inputs, Montserrat)
     ['atom', 'Atom', false, '#1c1d21', ['#f2f4f5', '#2fd6a0', '#13b3a4']],
-    ['gadget', 'Gadget', false, '#ffffff', ['#f4f5f9', '#0f1f3d', '#1aa37a']]
+    ['gadget', 'Gadget', false, '#ffffff', ['#f4f5f9', '#0f1f3d', '#1aa37a']],
+    // 2.12.0: modern theme kits with distinct typography and navigation patterns
+    ['aurora', 'Aurora Glass', true, '#0b1021', ['#0b1021', '#38bdf8', '#a78bfa']],
+    ['carbon', 'Carbon Lime', true, '#10130f', ['#10130f', '#a3e635', '#22c55e']],
+    ['blossom', 'Blossom', false, '#fff7fa', ['#fff7fa', '#ec4899', '#fb7185']],
+    ['cobalt', 'Cobalt Paper', false, '#f5f7ff', ['#f5f7ff', '#2563eb', '#06b6d4']],
+    // 2.13.0: Harbor restored (green and blue, rounded cards, bundled Poppins) from the unmerged 2.12.0 Harbor branch
+    ['harbor', 'Harbor', false, '#f9fcfa', ['#f4f7f6', '#12665d', '#2856a3']],
+    // 2.14.0: seven more kits, each with its own colour, shape, depth and touch feedback (css/themes2.css)
+    ['ledger', 'Ledger Paper', false, '#f6f1e7', ['#f6f1e7', '#8c2f1b', '#1d1a16']],
+    ['terminal', 'Terminal', true, '#04080a', ['#04080a', '#39ff88', '#ffb000']],
+    ['royal', 'Royal Gold', true, '#0b1020', ['#0b1020', '#d4af37', '#f6e27a']],
+    ['sakura', 'Sakura Pop', false, '#fff0f6', ['#fff0f6', '#ff6fa5', '#b794f6']],
+    ['cyber', 'Cyber Edge', true, '#0a0a12', ['#0a0a12', '#fcee0a', '#00f0ff']],
+    ['nordic', 'Nordic Frost', false, '#e5e9f0', ['#eceff4', '#5e81ac', '#88c0d0']],
+    ['solar', 'Solar Flare', false, '#fff3d6', ['#fff3d6', '#ff6b00', '#ffb300']],
+    // 2.18.0: three more kits (css/kits-2-18.css): warm Indian ivory with Hindi-friendly type, a dark flat "night reading" slate, and an AAA high-contrast theme
+    ['saffron', 'Saffron Ivory', false, '#8c2f12', ['#fff8ec', '#b4520a', '#e8870e']],
+    ['slate', 'Monsoon Slate', true, '#0b121a', ['#0f1720', '#2dd4bf', '#f59e0b']],
+    ['access', 'High Contrast', false, '#000000', ['#ffffff', '#0033cc', '#ffd400']]
   ];
   var FX3D = ['neon3d', 'dialglow', 'lav3d'];
   function themeInfo(id) { return THEMES.filter(function (t) { return t[0] === id; })[0] || THEMES[0]; }
   // ---------------- layouts (structure, separate from colour themes) ----------------
   // classic: side menu + full cards (as before) · compact: dense lists, smaller cards and type ·
-  // grid: big tile dashboard with quick tiles and a bottom navigation bar (side menu becomes a pop-out everywhere)
-  var LAYOUTS = [['classic', 'Classic', 'Side menu, full-size cards (as before)'], ['compact', 'Compact', 'Dense lists, smaller cards and text: more on one screen'], ['grid', 'Cards / grid', 'Big tile dashboard with bottom navigation']];
+  // grid: big tile dashboard with quick tiles; primary navigation is selected separately below
+  var LAYOUTS = [['classic', 'Classic', 'Full-size cards and comfortable spacing'], ['compact', 'Compact', 'Dense lists, smaller cards and text: more on one screen'], ['grid', 'Cards / grid', 'Big tile dashboard with quick-access tiles']];
   function layoutInfo(v) { return LAYOUTS.filter(function (l) { return l[0] === v; })[0] || LAYOUTS[0]; }
   function layoutName() { return layoutInfo(S && S.settings && S.settings.layout)[0]; }
   function isGridLayout() { return layoutName() === 'grid'; }
+  // 2.13.0: eight styles like the reference sheet (grid menu, side menu, tab bar, FAB menu, bottom sheet,
+  // three dots, rectangular side rail, rudder). Phones / tablets only: a wide window always shows the sidebar.
+  var MENU_LAYOUTS = [
+    ['side', 'Side menu', 'Drawer that slides in from the left'],
+    ['grid', 'Grid menu', 'Drawer with big icon tiles'],
+    ['tabs', 'Tab bar', 'Key screens in a bottom bar'],
+    ['fab', 'FAB menu', 'A floating button opens the menu'],
+    ['sheet', 'Bottom sheet', 'Menu slides up from the bottom'],
+    ['overflow', 'Three dots', 'Menu under ⋮ at the top'],
+    ['rail', 'Side rail', 'Slim rectangular icon rail, always on'],
+    ['rudder', 'Rudder', 'Centre button with screens either side']
+  ];
+  function menuLayoutInfo(v) { return MENU_LAYOUTS.filter(function (x) { return x[0] === v; })[0] || MENU_LAYOUTS[0]; }
+  function menuLayout() {
+    var saved = S && S.settings && S.settings.menuLayout;
+    return menuLayoutInfo(saved || (layoutName() === 'grid' ? 'tabs' : 'side'))[0];
+  }
+  function applyMenuLayout() {
+    var style = menuLayout();
+    MENU_LAYOUTS.forEach(function (x) { document.body.classList.toggle('nav-style-' + x[0], style === x[0]); });
+    closeDrawer();
+    setDrawerMenuMode(style === 'grid');
+    var bn = $('#bottomNav'); if (bn) bn.hidden = style !== 'tabs';
+    var navFab = $('#navFab'); if (navFab) navFab.hidden = style !== 'fab';
+    var rail = $('#navRail'); if (rail) { rail.hidden = style !== 'rail'; if (style === 'rail' && !rail.innerHTML) rail.innerHTML = navigationRoutes().map(function (r) { return '<button type="button" data-navroute="' + esc(r.tab) + '" title="' + esc(r.label) + '">' + r.icon + '<span>' + esc(railLabel(r)) + '</span></button>'; }).join(''); }
+    var rud = $('#navRudder'); if (rud) rud.hidden = style !== 'rudder';
+    closeNavFabMenu();
+    closeOverflowMenu(false);
+    syncBottomNav();
+  }
   function applyLayout() {
     var b = document.body, cur = layoutName();
     LAYOUTS.forEach(function (l) { b.classList.toggle('layout-' + l[0], l[0] === cur); });
-    var bn = $('#bottomNav'); if (bn) bn.hidden = cur !== 'grid';
-    try { localStorage.setItem('fp_ui_hint', JSON.stringify({ dark: document.documentElement.classList.contains('dark'), theme: document.documentElement.getAttribute('data-theme') || '', layout: cur })); } catch (e) { }
-    if (cur !== 'grid' && isWide()) closeDrawer();
+    applyMenuLayout();
+    writeUiHint();
+    if (isWide()) closeDrawer();
     syncBottomNav();
     setTimeout(measureBottomNav, 60);
   }
   function syncBottomNav() {
-    $$('#bottomNav [data-bn]').forEach(function (b) { var on = b.getAttribute('data-bn') === tab; b.classList.toggle('on', on); if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
+    $$('#bottomNav [data-bn], #navRudder [data-rd], #navRail [data-navroute]').forEach(function (b) { var on = (b.getAttribute('data-bn') || b.getAttribute('data-rd') || b.getAttribute('data-navroute')) === tab; b.classList.toggle('on', on); if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
   }
-  var QUICK_TILES = [['stocks', '📈', 'Stocks'], ['mfs', '🧺', 'Mutual funds'], ['fds', '🏦', 'FDs'], ['themes', '🎨', 'Themes'], ['holdings', '🗂️', 'All holdings'], ['reports', '📊', 'Reports'], ['analysis', '🧭', 'Analysis'], ['family', '👪', 'Family'], ['profiles', '🪪', 'Profiles'], ['docs', '📁', 'Documents'], ['news', '📰', 'News'], ['import', '⬇️', 'Import'], ['apikeys', '🔑', 'API keys'], ['settings', '⚙️', 'Settings']];
+  var RAIL_SHORT = { dashboard: 'Home', fundamentals: 'Fundamentals', mfs: 'Funds', fds: 'FDs', sgbs: 'SGBs', bonds: 'Bonds', holdings: 'Holdings', analysis: 'Sectors', family: 'Family', docs: 'Docs', downloads: 'Export', import: 'Import', apikeys: 'API keys' };
+  function railLabel(r) { return RAIL_SHORT[r.tab] || r.label; }
+  var QUICK_TILES = [['market', '📡', 'Live market'], ['stocks', '📈', 'Stocks'], ['fundamentals', '🏛️', 'Fundamental & stock analysis'], ['mfs', '🧺', 'Mutual funds'], ['fds', '🏦', 'FDs'], ['sgbs', '🪙', 'SGBs'], ['bonds', '📜', 'Bonds'], ['holdings', '🗂️', 'All holdings'], ['reports', '📊', 'Reports'], ['signals', '📐', 'Signals'], ['analysis', '🧭', 'Analysis'], ['family', '👪', 'Family'], ['profiles', '🪪', 'Profiles'], ['docs', '📁', 'Documents'], ['downloads', '⬇️', 'Downloads'], ['reminders', '⏰', 'Reminders'], ['news', '📰', 'News'], ['import', '📥', 'Import'], ['apikeys', '🔑', 'API keys'], ['settings', '⚙️', 'Settings']];
   function quickTilesHtml() {
-    return '<div class="qtiles span2">' + QUICK_TILES.map(function (q) { return '<button type="button" class="qtile" data-qt="' + q[0] + '"><span class="qi">' + q[1] + '</span><span>' + esc(q[2]) + '</span></button>'; }).join('') + '</div>';
+    return '<div class="qtiles span2">' + QUICK_TILES.filter(function (q) { return debtTabShown(q[0]); }).map(function (q) { return '<button type="button" class="qtile" data-qt="' + q[0] + '"><span class="qi">' + q[1] + '</span><span>' + esc(q[2]) + '</span></button>'; }).join('') + '</div>';
   }
-  // ---------------- "Dugar Family" start-up splash (markup in index.html so it paints before the app loads) ----------------
-  function hideSplash(now) {
-    var sp = $('#splash'); if (!sp || sp.classList.contains('out')) return;
-    var t0 = window.__splashT0 || Date.now(), wait = now ? 0 : Math.max(0, 1500 - (Date.now() - t0));
+  // ---------------- bull & bear cover start-up splash (2.14.4) (markup in index.html so it paints before the app loads) ----------------
+  function hideSplash(now, done) {
+    var sp = $('#splash');
+    if (done) hideSplash._done = done;
+    if (!sp) { if (hideSplash._done) { hideSplash._done(); hideSplash._done = null; } return; }
+    if (sp.classList.contains('out')) {
+      var alreadyDone = hideSplash._done; hideSplash._done = null;
+      if (alreadyDone) alreadyDone();
+      return;
+    }
+    var t0 = window.__splashT0 || Date.now(), wait = now ? 0 : Math.max(0, 7000 - (Date.now() - t0));
     clearTimeout(hideSplash._t);
-    hideSplash._t = setTimeout(function () { sp.classList.add('out'); setTimeout(function () { if (sp.parentNode) sp.parentNode.removeChild(sp); }, 450); }, wait);
+    hideSplash._t = setTimeout(function () {
+      sp.classList.add('out'); updateThemeColor();
+      setTimeout(function () {
+        if (sp.parentNode) sp.parentNode.removeChild(sp);
+        var after = hideSplash._done; hideSplash._done = null;
+        if (after) after();
+      }, 450);
+    }, wait);
+  }
+  function updateThemeColor() {
+    var th = themeInfo(S.settings.theme || 'auto');
+    var sysDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    var dark = th[2] === null ? sysDark : th[2];
+    var meta = document.querySelector('meta[name="theme-color"]');
+    if (!meta) { meta = document.createElement('meta'); meta.name = 'theme-color'; document.head.appendChild(meta); }
+    meta.setAttribute('content', th[3] || (dark ? '#0d1017' : '#f4f6fb'));
+  }
+  function menuColorMode() {
+    var mode = S && S.settings && S.settings.menuColor;
+    return mode === 'dark' || mode === 'light' || mode === 'custom' ? mode : 'default';
+  }
+  function menuIconColorMode() {
+    var mode = S && S.settings && S.settings.menuIconColor;
+    return mode === 'theme' || mode === 'colorful' ? mode : 'default';
+  }
+  function menuCustomColor() {
+    var color = S && S.settings && S.settings.menuCustomColor;
+    return typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color) ? color : '#2b3040';
+  }
+  function applyMenuColor() {
+    var d = document.documentElement, mode = menuColorMode();
+    d.classList.toggle('menu-dark', mode === 'dark');
+    d.classList.toggle('menu-light', mode === 'light');
+    d.classList.toggle('menu-custom', mode === 'custom');
+    d.setAttribute('data-menu-icons', menuIconColorMode());
+    ['--menu-bg', '--menu-card', '--menu-text', '--menu-muted', '--menu-line'].forEach(function (name) { d.style.removeProperty(name); });
+    if (mode === 'custom') {
+      var hex = menuCustomColor(), r = parseInt(hex.slice(1, 3), 16), g = parseInt(hex.slice(3, 5), 16), b = parseInt(hex.slice(5, 7), 16);
+      var light = (r * 299 + g * 587 + b * 114) / 1000 > 150;
+      d.style.setProperty('--menu-bg', hex);
+      d.style.setProperty('--menu-card', 'color-mix(in srgb, var(--menu-bg) 90%, var(--menu-text))');
+      d.style.setProperty('--menu-text', light ? '#202633' : '#eef2f8');
+      d.style.setProperty('--menu-muted', light ? '#606a78' : '#a4aec1');
+      d.style.setProperty('--menu-line', light ? 'rgba(20,30,45,.16)' : 'rgba(255,255,255,.16)');
+    }
   }
   function applyTheme() {
     applyDataStyle();
@@ -543,43 +900,127 @@
     document.documentElement.classList.toggle('dark', dark);
     document.documentElement.setAttribute('data-theme', ti[2] === null ? (dark ? 'dark' : 'light') : ti[0]);
     document.documentElement.classList.toggle('fx3d', FX3D.indexOf(ti[0]) >= 0);
+    applyMenuColor();
+    refreshNavThemeControls();
     if (document.body) THEMES.forEach(function (t) { document.body.classList.toggle('theme-' + t[0], t[0] === ti[0]); });
     if (Bridge && Bridge.setStatusBar) try { Bridge.setStatusBar(dark); } catch (e) { }
-    var meta = document.querySelector('meta[name="theme-color"]');
-    if (!meta) { meta = document.createElement('meta'); meta.name = 'theme-color'; document.head.appendChild(meta); }
-    meta.setAttribute('content', ti[3] || (dark ? '#0d1017' : '#f4f6fb'));
-    if (S) try { localStorage.setItem('fp_ui_hint', JSON.stringify({ dark: dark, theme: document.documentElement.getAttribute('data-theme') || '', layout: layoutName() })); } catch (e) { }
+    var splash = $('#splash');
+    if (!splash || splash.classList.contains('out')) updateThemeColor();
+    applyAppearance();
+    applyPrivacy();
+    writeUiHint();
     setTimeout(measureBottomNav, 60); // icon tiles make the bottom bar taller in some themes
+  }
+  // 2.18.0: privacy mode. An eye in the top bar blurs every amount (css/kits-2-18.css, body.amt-hide); press and hold an
+  // amount to peek. settings.hideAmt = on now, settings.hideAmtOpen = start hidden every time the app opens.
+  function applyPrivacy() {
+    if (!S || !document.body) return;
+    var on = !!S.settings.hideAmt, eye = $('#btnEye');
+    document.body.classList.toggle('amt-hide', on);
+    if (!eye) {
+      eye = document.createElement('button'); eye.type = 'button'; eye.id = 'btnEye'; eye.className = 'icon-btn';
+      eye.onclick = function () { S.settings.hideAmt = !S.settings.hideAmt; save(); applyPrivacy(); toast(S.settings.hideAmt ? 'Amounts hidden' : 'Amounts shown'); };
+      var right = $('.tb-right'); if (right) right.insertBefore(eye, right.firstChild);
+    }
+    eye.textContent = on ? '🙈' : '👁';
+    eye.setAttribute('aria-pressed', String(on)); eye.setAttribute('aria-label', on ? 'Show amounts' : 'Hide amounts'); eye.title = on ? 'Show amounts' : 'Hide amounts';
+  }
+  // 2.13.0: Settings > Theme extras (font, background pattern, card style, corners, side-menu tone, desktop sidebar).
+  // Pure attribute / CSS-variable changes on <html>: no re-render, so switching is instant.
+  function applyAppearance() {
+    if (!S || !window.ThemeOpts) return;
+    var a = ThemeOpts.appearance(S.settings), d = document.documentElement;
+    if (a.font) d.style.setProperty('--font', a.font); else d.style.removeProperty('--font');
+    d.setAttribute('data-pattern', a.pattern);
+    d.setAttribute('data-cstyle', a.cardStyle);
+    d.setAttribute('data-corners', a.corners);
+    if (a.sideTone) d.setAttribute('data-side', a.sideTone); else d.removeAttribute('data-side');
+    d.classList.toggle('side-rail', a.sidebar === 'rail');
+  }
+  // what the inline script in index.html applies before the app loads (no flash of the wrong theme / font)
+  function writeUiHint() {
+    if (!S) return;
+    var d = document.documentElement, a = window.ThemeOpts ? ThemeOpts.appearance(S.settings) : {};
+    try { localStorage.setItem('fp_ui_hint', JSON.stringify({ dark: d.classList.contains('dark'), theme: d.getAttribute('data-theme') || '', layout: layoutName(), font: a.font || '', pattern: a.pattern || '', cstyle: a.cardStyle || '', corners: a.corners || '', side: a.sideTone || '', rail: a.sidebar === 'rail', menuColor: menuColorMode(), menuCustomColor: menuColorMode() === 'custom' ? menuCustomColor() : '', menuIconColor: menuIconColorMode(), menuDark: menuColorMode() === 'dark' })); } catch (e) { }
+  }
+  // 2.13.0: appearance taps are saved on this device only, coalesced (one write for a burst of taps). They do not
+  // mark the portfolio as changed, so no encrypted Google Drive upload of the whole portfolio runs per tap; the
+  // choice still travels with the next real data sync.
+  var uiSaveT = 0;
+  function saveUi() {
+    clearTimeout(uiSaveT);
+    uiSaveT = setTimeout(flushUi, 400);
+  }
+  function flushUi() {
+    if (!uiSaveT) return; clearTimeout(uiSaveT); uiSaveT = 0;
+    try { localStorage.setItem(STATE_KEY, JSON.stringify(S)); } catch (e) { toast('Could not save: device storage is full'); }
   }
   function ctx() { return { quotes: CACHE.quotes, navs: CACHE.navs }; }
   function member(id) { return S.members.filter(function (m) { return m.id === id; })[0]; }
   function memberColor(id, i) { var m = member(id); return (m && m.color) || Charts.PALETTE[(i || 0) % Charts.PALETTE.length]; }
   function initials(n) { return String(n || '?').split(/\s+/).map(function (w) { return w[0]; }).join('').slice(0, 2).toUpperCase(); }
-  var CLASS_COLOR = { stock: '#3d6bff', mf: '#00b894', fd: '#fdcb6e', ppf: '#e17055', epf: '#a685ff', nps: '#00cec9', gold: '#f1c40f', bond: '#636e72', realestate: '#fd79a8', crypto: '#ff9f43', other: '#95a5a6' };
-  var CLASS_ICON = { stock: '📈', mf: '🧺', fd: '🏦', ppf: '🛡️', epf: '🏢', nps: '👴', gold: '🪙', bond: '📜', realestate: '🏠', crypto: '₿', other: '💼' };
+  var CLASS_COLOR = { stock: '#3d6bff', mf: '#00b894', fd: '#fdcb6e', ppf: '#e17055', epf: '#a685ff', nps: '#00cec9', gold: '#f1c40f', sgb: '#d4a017', bond: '#636e72', realestate: '#fd79a8', crypto: '#ff9f43', other: '#95a5a6' };
+  var CLASS_ICON = { stock: '📈', mf: '🧺', fd: '🏦', ppf: '🛡️', epf: '🏢', nps: '👴', gold: '🪙', sgb: '🪙', bond: '📜', realestate: '🏠', crypto: '₿', other: '💼' };
 
   function updateHeader() {
-    var titles = { dashboard: 'Dugar Portfolio', stocks: 'Stocks', mfs: 'Mutual funds', fds: 'Fixed deposits', holdings: 'Holdings', reports: 'Reports', news: 'News', import: 'Import', settings: 'Settings', family: 'Family', analysis: 'Analysis', profiles: 'Profiles', docs: 'Documents', apikeys: 'API keys & live data', themes: 'Themes' };
-    $('#tbTitle').textContent = titles[tab] || 'Dugar Portfolio';
+    var titles = { dashboard: APP_NAME, stocks: 'Stocks', fundamentals: 'Fundamental & stock analysis', mfs: 'Mutual funds', fds: 'Fixed deposits', sgbs: 'Sovereign Gold Bonds', bonds: 'Bonds', holdings: 'Holdings', reports: 'Reports', signals: 'Signals', news: 'News', import: 'Import', settings: 'Settings', family: 'Family', analysis: 'Analysis', profiles: 'Profiles', docs: 'Documents', apikeys: 'API keys & live data', themes: 'Theme', market: 'Live market', downloads: 'Downloads', reminders: 'Reminders' };
+    $('#tbTitle').textContent = titles[tab] || APP_NAME;
     var tbs = $('#tbSub'); if (tbs) tbs.hidden = tab !== 'dashboard';
     document.body.classList.toggle('on-home', tab === 'dashboard');
-    document.title = tab !== 'dashboard' && titles[tab] ? titles[tab] + ' · Dugar Portfolio' : 'Dugar Portfolio · Dugar Family Portfolio';
+    document.title = tab !== 'dashboard' && titles[tab] ? titles[tab] + ' · ' + APP_NAME : APP_NAME + ' · ' + APP_FAMILY;
     $('#memberChipLabel').textContent = (personFilter ? '👤 ' : (memberFilter ? '📁 ' : '')) + scopeName() + (clsApplies() ? ' · ' + viewClsLabel(clsFilter) : '');
-    $('#memberChip').style.display = (tab === 'dashboard' || tab === 'holdings' || tab === 'stocks' || tab === 'mfs' || tab === 'fds' || tab === 'reports' || tab === 'news' || tab === 'analysis') ? '' : 'none';
+    $('#memberChip').style.display = (tab === 'dashboard' || tab === 'holdings' || tab === 'stocks' || tab === 'mfs' || tab === 'fds' || tab === 'sgbs' || tab === 'bonds' || tab === 'reports' || tab === 'signals' || tab === 'news' || tab === 'analysis') ? '' : 'none';
     var open = C.isMarketOpen();
     var ms = $('#mktStatus'); ms.textContent = open ? '● Market open' : 'Market closed'; ms.classList.toggle('open', open);
   }
 
+  var renderSummaryMemo = null;
+  function summarizeForRender(opts) {
+    var options = opts || {};
+    if (!renderSummaryMemo) return C.summarize(S, ctx(), options);
+    var key = JSON.stringify([
+      options.memberId || '',
+      options.memberIds ? options.memberIds.slice().sort() : null,
+      options.cls || '',
+      !!options.includeClosed,
+      options.asOf || null
+    ]);
+    if (!Object.prototype.hasOwnProperty.call(renderSummaryMemo, key)) renderSummaryMemo[key] = C.summarize(S, ctx(), options);
+    return renderSummaryMemo[key];
+  }
   function render(keepScroll) {
+    var previousSummaryMemo = renderSummaryMemo;
+    renderSummaryMemo = {};
+    try { renderContent(keepScroll); }
+    finally { renderSummaryMemo = previousSummaryMemo; }
+  }
+  // 2.19.2: today's profit / loss on every screen (the dashboard already shows it in its hero)
+  function todayStrip(main) {
+    var old = $('#todayStrip'); if (old) old.remove();
+    if (tab === 'dashboard' || !S.holdings || !S.holdings.length) return;
+    var t; try { t = C.summarize(S, ctx(), scopeOpts()); } catch (e) { return; }
+    if (!t || !t.rows || !t.rows.length) return;
+    var d = +t.dayChange || 0, c = cls(d);
+    var el = document.createElement('div'); el.id = 'todayStrip'; el.className = 'today-strip';
+    el.innerHTML = '<span>' + esc(dayWord()) + (isScoped() ? ' · ' + esc(scopeName()) : '') + '</span><b class="' + c + '">' + sgn(d, function (v) { return C.fmtINR(v, 0); }) + ' <small>' + C.fmtPct(t.dayChangePct) + '</small></b><span class="muted">Total ' + sgn(t.pnl, C.fmtShort) + '</span>';
+    el.onclick = function () { setTab('dashboard'); };
+    main.insertBefore(el, main.firstChild);
+  }
+  function renderContent(keepScroll) {
+    if (mfReclassify()) save();
     updateHeader();
     var y = window.scrollY;
     var main = $('#main');
     if (tab === 'dashboard') renderDashboard(main);
     else if (tab === 'holdings') renderHoldings(main);
     else if (tab === 'stocks') renderStocks(main);
+    else if (tab === 'fundamentals') renderFundamentalAnalysis(main);
     else if (tab === 'mfs') renderMfs(main);
     else if (tab === 'fds') renderFds(main);
+    else if (tab === 'sgbs') renderDebt(main, 'sgb');
+    else if (tab === 'bonds') renderDebt(main, 'bond');
     else if (tab === 'reports') renderReports(main);
+    else if (tab === 'signals') renderSignals(main);
     else if (tab === 'news') renderNews(main);
     else if (tab === 'import') renderImport(main);
     else if (tab === 'family') renderFamily(main);
@@ -588,8 +1029,14 @@
     else if (tab === 'docs') renderDocs(main);
     else if (tab === 'apikeys') renderApiKeys(main);
     else if (tab === 'themes') renderThemesTab(main);
+    else if (tab === 'market') { if (window.Market) window.Market.renderTab(main); else { main.innerHTML = '<div class="card"><div class="muted">Loading live market…</div></div>'; loadScript('js/market.js').then(function () { window.Market.init(window.DP); if (tab === 'market') render(true); }, function (e) { main.innerHTML = '<div class="card loss">Live market could not load: ' + esc(e.message) + '</div>'; }); } }
+    else if (tab === 'downloads') renderDownloads(main);
+    else if (tab === 'reminders') renderReminders(main);
     else renderSettings(main);
+    todayStrip(main);
     syncFab();
+    syncDebtNav();
+    debtMigNotice();
     if (keepScroll) window.scrollTo(0, y); else window.scrollTo(0, 0);
     var top = sheetStack[sheetStack.length - 1];
     if (top && top.refresh) top.refresh();
@@ -598,14 +1045,18 @@
 
   var tabHist = [];
   function setTab(t, fromBack) {
+    if (t === 'stockanalysis') { t = 'fundamentals'; fundamentalSection = 'stock'; }
+    else if (t === 'candles') { t = 'fundamentals'; fundamentalSection = 'candles'; }
     if (!fromBack && t !== tab) { tabHist.push(tab); if (tabHist.length > 30) tabHist.shift(); }
     if (t === 'dashboard') tabHist = [];
     tab = t;
+    try { sessionStorage.setItem('b2_tab', t); } catch (e) { } // 2.19.7: a reload comes back to this screen
     $$('#tabbar button').forEach(function (b) { var on = b.getAttribute('data-tab') === t; b.classList.toggle('active', on); if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
     var main = $('#main'); main.classList.remove('fade-in'); void main.offsetWidth; main.classList.add('fade-in');
     syncBottomNav();
     render();
     if (S.settings.sidePanel) renderSidePanel();
+    if ($('#drawerRp') && S.settings.drawerRpOpen) renderDrawerReports();
   }
 
   // ---------------- shared UI helpers (tables, bars, treemap, heat) ----------------
@@ -779,24 +1230,33 @@
     });
   }
 
+  // 2.14.5: while NSE is closed (evenings, weekends, before 9:15) the day change is the last session's, not today's
+  function dayWord(lower) { var w = C.isMarketOpen() ? 'Today' : 'Last session'; return lower ? w.toLowerCase() : w; }
   // ---------------- dashboard ----------------
   function renderDashboard(el) {
-    var t = C.summarize(S, ctx(), scopeOpts());
+    var t = summarizeForRender(scopeOpts());
     var sc = scopeColor();
     var h = '<div class="dgrid">' + heroBannerHtml();
     h += '<div class="card hero span2" style="' + (sc ? 'background:linear-gradient(135deg,' + esc(sc) + ',var(--accent2))' : '') + '"><div class="lbl">' + esc(isScoped() ? scopeName() + ' · net worth' : 'Family net worth') + (clsApplies() ? ' · ' + esc(viewClsLabel(clsFilter)) + ' only' : '') + (personFilter ? ' · ' + personFolders(personFilter).length + ' folders' : '') + '</div>';
-    h += '<div class="big">' + C.fmtINR(t.value, 0) + '</div>';
-    h += '<div class="grid3"><div><small>Invested</small><b>' + C.fmtShort(t.invested) + '</b></div>';
-    h += '<div><small>Total P&amp;L</small><b>' + sgn(t.pnl, C.fmtShort) + '</b><small>' + C.fmtPct(t.pnlPct) + '</small></div>';
-    h += '<div><small>Today</small><b>' + sgn(t.dayChange, C.fmtShort) + '</b><small>' + C.fmtPct(t.dayChangePct) + '</small>' + (t.dayFlagged ? '<small class="day-flag" title="' + esc('Left out of today: ' + t.dayFlags.slice(0, 8).join(', ') + ' (day move over 25% of value: price data looks wrong)') + '">⚠ ' + t.dayFlagged + ' left out</small>' : '') + '</div></div>';
-    (function () { var sp = classSplit(t), parts = [['stock', 'Stocks'], ['mf', 'MF'], ['fd', 'FD'], ['other', 'Other']].filter(function (k) { return Math.abs(sp[k[0]]) >= 1; }); if (parts.length > 1) h += '<div class="nw-split">' + parts.map(function (k) { return '<div><small>' + k[1] + '</small><b>' + C.fmtShort(sp[k[0]]) + '</b></div>'; }).join('') + '</div>'; })();
+    if (!personFilter) h += '<div class="big">' + C.fmtINR(t.value, 0) + '</div>';
+    if (personFilter) h += personMetricsBlockHtml(t);
+    else {
+      h += '<div class="grid3"><div><small>Invested</small><b>' + C.fmtShort(t.invested) + '</b></div>';
+      h += '<div><small>Total P&amp;L</small><b>' + sgn(t.pnl, C.fmtShort) + '</b><small>' + C.fmtPct(t.pnlPct) + '</small></div>';
+      h += '<div><small>' + dayWord() + '</small><b>' + sgn(t.dayChange, C.fmtShort) + '</b><small>' + C.fmtPct(t.dayChangePct) + '</small>' + (t.dayFlagged ? '<small class="day-flag" title="' + esc('Left out of the day change: ' + t.dayFlags.slice(0, 8).join(', ') + ' (move over ±' + C.DAY_PCT_MAX + '% for a stock or ±' + C.MF_DAY_PCT_MAX + '% for a fund: price data looks wrong)') + '">⚠ ' + t.dayFlagged + ' left out</small>' : '') + '</div></div>';
+    }
+    (function () { var sp = classSplit(t), parts = [['stock', 'Stocks'], ['mf', 'MF'], ['fd', 'FD'], ['sgb', 'SGB'], ['bond', 'Bonds'], ['other', 'Other']].filter(function (k) { return Math.abs(sp[k[0]]) >= 1; }); if (parts.length > 1) h += '<div class="nw-split">' + parts.map(function (k) { return '<div><small>' + k[1] + '</small><b>' + C.fmtShort(sp[k[0]]) + '</b></div>'; }).join('') + '</div>'; })();
     if (S.holdings.length) h += '<div class="ret-lbl">Returns · ' + esc(isScoped() ? scopeName() : 'whole family') + '</div>' + heroReturnsHtml(t.rows);
     h += '<div class="hero-status">' + priceStatusHtml(t) + '</div></div>';
     h += reminderCardHtml();
+    h += mfPickHtml();
 
     if (!S.holdings.length) {
-      h += '<div class="card empty span2"><div class="em">👋</div><b>Welcome to Dugar Portfolio</b><p>Set up persons and their folders (Angel One, Zerodha, MF, FD…) in Family, then import statements or add holdings manually.</p>';
-      h += '<button class="btn" data-act="add">+ Add investment</button> <button class="btn ghost" data-act="goimport">Import</button></div></div>';
+      h = '<div class="dgrid">' + heroBannerHtml();
+      h += '<section class="card span2 empty-library-intro"><span class="empty-library-mark" aria-hidden="true">👋</span><div><p class="eyebrow">YOUR PORTFOLIO STARTS HERE</p><h2>Welcome to ' + APP_NAME + '</h2><p>Choose a first step below. Add your family and account details, then enter holdings manually or import a statement. Every option is a direct link into the app.</p></div></section>';
+      h += '<div class="empty-journeys span2" aria-label="Getting started journeys">' + EMPTY_JOURNEYS.map(function (j) {
+        return '<button type="button" class="empty-journey" data-empty-journey="' + j[0] + '"><span class="ej-icon" aria-hidden="true">' + j[1] + '</span><span class="ej-copy"><b>' + esc(j[2]) + '</b><small>' + esc(j[3]) + '</small></span><span class="ej-arrow" aria-hidden="true">›</span></button>';
+      }).join('') + '</div></div>';
       el.innerHTML = h; bindCommon(el); return;
     }
     // KPI tiles
@@ -808,12 +1268,12 @@
     h += '<div class="kpis span2">';
     h += '<div class="kpi k1 tap" data-kpi="holdings" role="button" tabindex="0"><small>Holdings</small><b>' + t.rows.length + '</b><span>' + (memberFilter ? 'in this folder' : (personFilter ? personFolders(personFilter).length + ' folders' : S.members.length + ' folders')) + '</span></div>';
     h += '<div class="kpi k2 tap" data-kpi="profit" role="button" tabindex="0"><small>In profit</small><b>' + inProfit + ' / ' + t.rows.length + '</b><span>' + (t.rows.length ? Math.round(inProfit / t.rows.length * 100) : 0) + '% of holdings</span></div>';
-    h += '<div class="kpi k3 tap" data-kpi="breadth" role="button" tabindex="0"><small>Advances / declines</small><b><span class="up">' + up + '</span> / <span class="dn">' + dn + '</span></b><span>stocks today</span></div>';
+    h += '<div class="kpi k3 tap" data-kpi="breadth" role="button" tabindex="0"><small>Advances / declines</small><b><span class="up">' + up + '</span> / <span class="dn">' + dn + '</span></b><span>stocks · ' + dayWord(true) + '</span></div>';
     var dv = divIncome();
     h += '<div class="kpi k4 tap" data-kpi="dividends" role="button" tabindex="0"><small>Dividends (12 m)</small><b>' + (dv ? C.fmtShort(isScoped() ? scopeIds().reduce(function (a, id) { return a + (dv.byMember[id] || 0); }, 0) : dv.total) : '—') + '</b><span>' + (dv ? 'estimated, NSE ex-dates' : 'open Reports to load') + '</span></div>';
     h += '</div>';
 
-    if (isGridLayout()) h += quickTilesHtml();
+    if (isGridLayout() || menuLayout() === 'grid') h += quickTilesHtml();
     h += indicesCard('span2');
     // allocation by portfolio / class (2.6: each card has its own Stocks / Mutual funds / FDs chips)
     var clsItems = Object.keys(t.byClass).map(function (k) { return { label: C.CLASS_LABEL[k] || k, value: t.byClass[k], color: CLASS_COLOR[k] || '#999' }; }).filter(function (x) { return isFinite(x.value) && x.value > 0; }).sort(function (a, b) { return b.value - a.value; });
@@ -842,10 +1302,10 @@
     if (!isScoped()) h += personsCardHtml(t);
     if (!memberFilter) {
       h += '<div class="card"><h3>' + (personFilter ? esc(scopeName()) + ' · folders' : 'Folders / accounts') + '</h3>';
-      S.members.filter(function (m) { return inScope(m.id); }).map(function (m) { return { m: m, t: C.summarize(S, ctx(), { memberId: m.id }) }; }).sort(function (a, b) { return b.t.value - a.t.value; }).forEach(function (x) {
+      S.members.filter(function (m) { return inScope(m.id); }).map(function (m) { return { m: m, t: summarizeForRender({ memberId: m.id }) }; }).sort(function (a, b) { return b.t.value - a.t.value; }).forEach(function (x) {
         var m = x.m, mt = x.t;
         h += '<div class="list-item' + tintCls(mt.pnlPct) + '" data-report="' + esc(m.id) + '"' + retTint(mt.pnlPct) + '><div class="avatar" style="background:' + esc(m.color || '#999') + '">' + esc(initials(m.name)) + '</div>';
-        h += '<div class="grow"><div class="li-title">' + esc(m.name) + '</div><div class="li-sub">' + (personFilter ? '' : esc((person(m.personId) || {}).name || '') + ' · ') + mt.rows.length + ' holdings · <span class="' + cls(mt.dayChange) + '">' + sgn(mt.dayChange, C.fmtShort) + ' today</span>' + (mt.unpriced ? ' · <span class="warn-t">' + mt.unpriced + ' at cost</span>' : '') + '</div>';
+        h += '<div class="grow"><div class="li-title">' + esc(m.name) + '</div><div class="li-sub">' + (personFilter ? '' : esc((person(m.personId) || {}).name || '') + ' · ') + mt.rows.length + ' holdings · <span class="' + cls(mt.dayChange) + '">' + sgn(mt.dayChange, C.fmtShort) + ' ' + dayWord(true) + '</span>' + (mt.unpriced ? ' · <span class="warn-t">' + mt.unpriced + ' at cost</span>' : '') + '</div>';
         h += '<div class="mini-bar"><i style="width:' + (mt.value / (t.value || 1) * 100).toFixed(1) + '%;background:' + esc(m.color || '#999') + '"></i></div></div>';
         h += '<div class="li-right"><b>' + C.fmtShort(mt.value) + '</b><span class="' + cls(mt.pnl) + '">' + sgn(mt.pnl, C.fmtShort) + ' (' + C.fmtPct(mt.pnlPct) + ')</span></div></div>';
       });
@@ -854,7 +1314,7 @@
     // movers
     if (stocks.length) {
       var movers = agg.filter(function (a) { return a.hasPrice && a.priceSource !== 'cost' && isFinite(a.dayPct); }).sort(function (a, b) { return b.dayPct - a.dayPct; });
-      h += '<div class="card"><h3>Today\'s movers</h3><div class="movers">';
+      h += '<div class="card"><h3>' + dayWord() + '\'s movers</h3><div class="movers">';
       movers.slice(0, 5).concat(movers.slice(-5).reverse()).forEach(function (a, i) {
         if (i === 5) h += '<div class="mv-sep"></div>';
         h += '<div class="mv" data-sym="' + esc(a.ys) + '" style="' + heatBg(a.dayPct, 6) + '"><b>' + esc(a.label || a.symbol) + '</b><span>' + C.fmtINR(a.price) + '</span><span class="' + cls(a.dayPct) + '">' + C.fmtPct(a.dayPct) + '</span></div>';
@@ -874,7 +1334,8 @@
     var maturedFds = t.rows.filter(function (r) { return r.type === 'fd' && r.m.fd && r.m.fd.matured; });
     if (fds.length || maturedFds.length) {
       h += '<div class="card"><h3>Fixed deposits</h3>';
-      maturedFds.forEach(function (r) { h += '<div class="list-item" data-id="' + r.id + '"><div class="grow"><div class="li-title">' + esc(r.name) + ' <span class="badge warn fd-unred">Matured – not redeemed</span></div><div class="li-sub">' + esc(r.member) + ' · ' + C.fmtDate(r.m.fd.maturityDate) + '</div></div><div class="li-right"><b>' + C.fmtINR(r.m.fd.maturity, 0) + '</b></div></div>'; });
+      maturedFds.forEach(function (r) { h += '<div class="list-item fd-dask" data-id="' + r.id + '"><div class="grow"><div class="li-title">' + esc(r.name) + ' <span class="badge warn fd-unred">MATURED</span> <small class="muted">not redeemed</small></div><div class="li-sub">' + esc(r.member) + ' · ' + C.fmtDate(r.m.fd.maturityDate) + (r.h.maturityInstr === 'renew' ? ' · set to auto-renew' : '') + '</div>' +
+        '<div class="row wrap gap mt"><span class="small"><b>Renewed or redeemed?</b></span><button type="button" class="btn sm" data-fdact="autorenewed" data-fid="' + esc(r.id) + '">↻ Renewed</button><button type="button" class="btn sm ghost" data-fdact="withdrawn" data-fid="' + esc(r.id) + '">Mark redeemed</button></div></div><div class="li-right"><b>' + C.fmtINR(r.value, 0) + '</b><span class="muted">in net worth</span></div></div>'; });
       fds.forEach(function (r) { h += '<div class="list-item" data-id="' + r.id + '"><div class="grow"><div class="li-title">' + esc(r.name) + '</div><div class="li-sub">' + esc(r.member) + ' · matures in ' + r.m.fd.daysLeft + ' days</div></div><div class="li-right"><b>' + C.fmtINR(r.m.fd.maturity, 0) + '</b><span class="muted">' + C.fmtDate(r.m.fd.maturityDate) + '</span></div></div>'; });
       h += '</div>';
     }
@@ -896,7 +1357,6 @@
     $$('[data-topid]', el).forEach(function (n) { n.onclick = function () { openHolding(n.getAttribute('data-topid')); }; });
     $$('[data-act="unpriced"]', el).forEach(function (n) { n.onclick = showUnpriced; });
     $$('[data-act="reports"]', el).forEach(function (n) { n.onclick = function () { setTab('reports'); }; });
-    $$('[data-act="remset"]', el).forEach(function (n) { n.onclick = openReminderSettings; });
     $$('[data-qt]', el).forEach(function (n) { n.onclick = function () { setTab(n.getAttribute('data-qt')); }; });
     $$('[data-kpi]', el).forEach(function (n) {
       var go = function () {
@@ -1019,7 +1479,7 @@
     toast('Updating…');
     var done = false, finish = function () { if (done) return; done = true; allowUnload = true; location.reload(); };
     var wipe = function () {
-      var p = window.caches ? caches.keys().then(function (ks) { return Promise.all(ks.filter(function (k) { return k.indexOf('fp-web-') === 0; }).map(function (k) { return caches.delete(k); })); }) : Promise.resolve();
+      var p = window.caches ? caches.keys().then(function (ks) { return Promise.all(ks.filter(function (k) { return k.indexOf('b2-web-') === 0; }).map(function (k) { return caches.delete(k); })); }) : Promise.resolve();
       return p.catch(function () { });
     };
     if (!('serviceWorker' in navigator)) return wipe().then(finish);
@@ -1082,6 +1542,7 @@
   function ensureEvents(force) {
     if (evJob) return evJob;
     if (!force && CACHE.events && CACHE.events.day === istDayKey() && CACHE.events.ok) return Promise.resolve();
+    if (!force && CACHE.events && CACHE.events.t && Date.now() - CACHE.events.t < 5 * 60000) return Promise.resolve(); // 2.19.1: a failed load no longer retries in a render loop
     var set = nseSymSet(); if (!Object.keys(set).length) return Promise.resolve();
     var now = Date.now(), D = 86400000, P = A.nseDateParam;
     var evUrl = 'https://www.nseindia.com/api/event-calendar?index=equities&from_date=' + P(now - 60 * D) + '&to_date=' + P(now + 90 * D);
@@ -1100,14 +1561,16 @@
     return evJob;
   }
 
-  var statsJob = null, statsProgress = null;
+  var statsJob = null, statsProgress = null, statsTried = {};
   function ensureStats(force) {
     if (statsJob) return statsJob;
     CACHE.stats = CACHE.stats || {};
     var today = istDayKey();
     var qk = A.periodRefs().qeKey;
-    var syms = stockSymbols().filter(function (s) { var st = CACHE.stats[s]; return force || !st || istDayKey(st.ts) !== today || st.qeKey !== qk || !('firstTrade' in st); });
+    var tnow = Date.now(); statsTried = statsTried || {};
+    var syms = stockSymbols().filter(function (s) { var st = CACHE.stats[s]; return force || ((!st || istDayKey(st.ts) !== today || st.qeKey !== qk || !('firstTrade' in st)) && !(tnow - (statsTried[s] || 0) < 5 * 60000)); });
     if (!syms.length) return Promise.resolve();
+    syms.forEach(function (s) { statsTried[s] = tnow; }); // 2.19.1: failed symbols wait 5 min instead of looping
     var batches = []; for (var i = 0; i < syms.length; i += 20) batches.push(syms.slice(i, i + 20));
     var done = 0; statsProgress = { done: 0, total: syms.length };
     function upd() { var p = $('#statsProg'); if (p) { p.querySelector('i').style.width = (statsProgress.done / statsProgress.total * 100).toFixed(0) + '%'; p.querySelector('span').textContent = statsProgress.done + ' / ' + statsProgress.total; } }
@@ -1234,7 +1697,43 @@
 
   // ---------------- reports tab ----------------
   var rpSec = 'summary';
-  var RP_SECTIONS = [['summary', 'Portfolios'], ['heatmaps', 'Heatmaps'], ['movers', 'Gainers / losers'], ['volume', 'Volume'], ['dayrange', 'Day high / low'], ['w52', '52-week'], ['ath', 'All-time high / low'], ['nonperf', 'Non-performers'], ['biggest', 'Biggest holdings'], ['events', 'Events & dividends'], ['share', 'Shareholding'], ['newlist', '🆕 New listings'], ['nottrading', '💤 Not trading'], ['insights', 'Insights']];
+  var RP_SECTIONS = [['summary', 'Portfolios'], ['realised', 'Realised P&L'], ['heatmaps', 'Heatmaps'], ['movers', 'Gainers / losers'], ['fiidii', '🏛️ FII / DII'], ['volume', 'Volume'], ['dayrange', 'Day high / low'], ['w52', '52-week'], ['ath', 'All-time high / low'], ['nonperf', 'Non-performers'], ['biggest', 'Biggest holdings'], ['events', 'Events & dividends'], ['share', 'Shareholding'], ['mfbroker', '🧺 MF by broker'], ['newlist', '🆕 New listings'], ['nottrading', '💤 Not trading'], ['insights', 'Insights']];
+  // 2.11.0: every report (Reports + Analysis) as a destination for the side menu, the side panel and search
+  var RP_META = { summary: ['📋', 'Portfolio summary', 'Portfolios', 'portfolio summary folders'], heatmaps: ['🟩', 'Heatmaps', 'Heatmap', 'heatmap treemap indices'],
+    movers: ['🚀', 'Top movers · gainers / losers', 'Movers', 'moving shares gainers losers top movers today'], fiidii: ['🏛️', 'FII / DII activity', 'FII / DII', 'fii dii fpi institutional net buy sell activity cash futures options open interest'], strategy: ['⚡', 'One-day bullish / bearish strategies', 'Strategies', 'cannon sword dagger momentum continuation reversal bullish bearish one day strategy setup'], patterns: ['📐', 'Chart patterns', 'Patterns', 'chart pattern triangle head shoulders flag wedge channel double top bottom rounding technical'], volume: ['📊', 'Volume · shockers, high, low', 'Volume', 'volume shockers high volume average turnover'],
+    dayrange: ['↕️', 'Day high / low', 'Day range', 'intraday range'], w52: ['📈', '52-week high / low', '52-week', '52 week high low 52w near'], ath: ['🏔️', 'All-time high / low', 'ATH / ATL', 'all time high low ath atl'],
+    nonperf: ['📉', 'Non-performers', 'Losers', 'non performing below cost loss'], biggest: ['🥇', 'Biggest holdings', 'Biggest', 'largest concentration weight'], events: ['📅', 'Events & dividends', 'Events', 'results board meeting dividend bonus split'],
+    share: ['🧾', 'Shareholding', 'Holding %', 'promoter fii dii shareholding pattern'], realised: ['💰', 'Realised P&L', 'Realised P&L', 'realised realized profit loss sold holdings'], mfbroker: ['🧺', 'Mutual funds by broker', 'MF broker', 'mutual fund broker platform distributor angel zerodha coin ifa planet cams kfintech'],
+    newlist: ['🆕', 'New listings', 'New listings', 'ipo listing'], nottrading: ['💤', 'Not trading', 'Not trading', 'suspended delisted unlisted no price'], insights: ['💡', 'Insights', 'Insights', 'flags alerts'] };
+  var AN_META = { sector: ['🏭', 'Sector-wise', 'Sectors'], industry: ['🔧', 'Industry', 'Industry'], mcap: ['📏', 'Market cap split', 'Mkt cap'], conc: ['🎯', 'Concentration', 'Concentr.'], mix: ['🧩', 'Asset mix', 'Asset mix'], fd: ['🏦', 'FD ladder', 'FD ladder'], income: ['💰', 'Income', 'Income'], tax: ['🧾', 'Tax view', 'Tax view'] };
+  // 2.20.0: chart patterns and one-day strategies moved out of Reports to their own Signals page (ids stay rp:* so
+  // side-panel pins and saved links keep working; goDest sends them to Signals)
+  var SIG_SECTIONS = [['patterns', '📐 Chart patterns'], ['strategy', '⚡ One-day strategies']];
+  var sigSec = 'patterns';
+  function isSigSec(k) { return k === 'patterns' || k === 'strategy'; }
+  function reportDests() {
+    var out = SIG_SECTIONS.map(function (sc) { var m = RP_META[sc[0]]; return { id: 'rp:' + sc[0], icon: m[0], label: m[1], short: m[2], kind: 'report', group: 'Signals', keys: 'signals technical ' + (m[3] || '') }; });
+    out = out.concat(RP_SECTIONS.map(function (sc) { var m = RP_META[sc[0]] || ['📊', sc[1], sc[1], '']; return { id: 'rp:' + sc[0], icon: m[0], label: m[1], short: m[2], kind: 'report', group: 'Reports', keys: 'report ' + (m[3] || '') }; }));
+    return out.concat(AN_SECTIONS.map(function (sc) { var m = AN_META[sc[0]] || ['🧭', sc[1].replace(/^\S+\s/, ''), sc[1], '']; return { id: 'an:' + sc[0], icon: m[0], label: m[1], short: m[2], kind: 'report', group: 'Analysis', keys: 'analysis report' }; }));
+  }
+  // today's volume vs the average daily volume of the last ~3 months (Yahoo daily bars), cached per IST day
+  var avgVolJob = null;
+  function ensureAvgVol(force) {
+    if (avgVolJob) return avgVolJob;
+    CACHE.avgVol = CACHE.avgVol || {};
+    var today = istDayKey();
+    var syms = stockSymbols().filter(function (sy) { var v = CACHE.avgVol[sy]; return force || !v || istDayKey(v.ts) !== today; });
+    if (!syms.length) return Promise.resolve();
+    var batches = []; for (var i = 0; i < syms.length; i += 20) batches.push(syms.slice(i, i + 20));
+    function miss(b) { b.forEach(function (sy) { if (!CACHE.avgVol[sy]) CACHE.avgVol[sy] = { ts: Date.now(), avg: null, bars: 0 }; else CACHE.avgVol[sy].ts = Date.now(); }); }
+    avgVolJob = pool(batches, 2, function (b) {
+      return yahoo('/v7/finance/spark?symbols=' + b.map(encodeURIComponent).join(',') + '&range=3mo&interval=1d').then(function (t) {
+        var m = A.parseAvgVolume(t);
+        b.forEach(function (sy) { var v = m[sy]; CACHE.avgVol[sy] = v && v.avg > 0 ? { ts: Date.now(), avg: v.avg, bars: v.bars } : { ts: Date.now(), avg: null, bars: 0 }; });
+      }, function () { miss(b); });
+    }).then(function () { avgVolJob = null; saveCache(); if (tab === 'reports') render(true); }, function () { avgVolJob = null; });
+    return avgVolJob;
+  }
   function stockCols(extra, base) {
     var cols = [{ k: 'sym', label: 'Stock', v: function (a) { return a.label || a.symbol; }, td: stockNameTd },
       { k: 'ltp', label: 'Price', num: 1, v: function (a) { return a.price; }, td: function (a) { return '<td class="num">' + (a.hasPrice ? C.fmtINR(a.price) + '<small>' + srcTag(CACHE.quotes[a.ys]) + '</small>' : '—') + '</td>'; } },
@@ -1246,10 +1745,13 @@
   }
   function symAttr(a) { return ' data-sym="' + esc(a.ys) + '"'; }
   function renderReports(el) {
+    if (isSigSec(rpSec)) { sigSec = rpSec; rpSec = 'summary'; return setTab('signals'); } // old Reports links -> Signals
     var t = C.summarize(S, ctx(), scopeOpts());
-    var R = A.buildReports(t.rows, CACHE.quotes, CACHE.stats || {}, 15);
+    var R = A.buildReports(t.rows, CACHE.quotes, CACHE.stats || {}, 15, CACHE.avgVol || {});
     var stocksN = R.stocks.length, statsN = R.stocks.filter(function (a) { return CACHE.stats && CACHE.stats[a.ys]; }).length;
     var x = '<div class="chips rp-chips">' + RP_SECTIONS.map(function (s) { return '<button class="chip' + (rpSec === s[0] ? ' on' : '') + '" data-rp="' + s[0] + '">' + s[1] + '</button>'; }).join('') + '</div>';
+    var pinned = spItems().indexOf('rp:' + rpSec) >= 0, rm = RP_META[rpSec] || ['📊', rpSec];
+    x += '<div class="rp-pinbar"><span class="muted small">' + rm[0] + ' ' + esc(rm[1]) + '</span><button type="button" class="btn sm ghost' + (pinned ? ' on' : '') + '" id="rpPin" data-pin="rp:' + esc(rpSec) + '">' + (pinned ? '📌 In side panel' : '📌 Add to side panel') + '</button></div>';
     x += '<div class="rp-status">' + priceStatusHtml(t, true);
     if (statsProgress) x += '<div class="pstat" id="statsProg">📈 Loading 52-week / all-time data <span>' + statsProgress.done + ' / ' + statsProgress.total + '</span><div class="prog"><i style="width:' + (statsProgress.done / statsProgress.total * 100).toFixed(0) + '%"></i></div></div>';
     x += '<div class="pstat muted">' + stocksN + ' stocks' + (isScoped() ? ' in ' + esc(scopeName()) : ' across ' + S.members.length + ' folders') + ' · ' + priceMixText() + ' · ATH/ATL: ' + statsN + '/' + stocksN + ' loaded</div></div>';
@@ -1272,6 +1774,17 @@
       var foot = '<td><b>Total</b></td><td class="num hide-sm">' + T.count + '</td><td class="num hide-sm">' + money(T.invested) + '</td><td class="num"><b>' + money(T.value) + '</b></td><td class="num hide-sm ' + cls(T.pnl) + '">' + moneyS(T.pnl) + '</td><td class="num ' + cls(T.pnl) + '">' + C.fmtPct(T.pnlPct) + '</td><td class="num hide-sm ' + cls(T.day) + '">' + moneyS(T.day) + '</td><td class="num ' + cls(T.day) + '">' + C.fmtPct(T.dayPct) + '</td>';
       body = '<div class="card wide"><h3>Portfolio summary <span class="muted small">tap a portfolio for its full report</span></h3>' + tableHtml('pf', cols, P, { sort: 'v', rowAttr: function (p) { return ' data-pf="' + esc(p.id) + '"'; }, foot: foot }) + '</div>';
       body += '<div class="card"><h3>Value by portfolio</h3>' + barsHtml(P.slice().sort(function (a, b) { return b.value - a.value; }).map(function (p) { return { label: p.name, value: p.value, color: p.color, sub: C.fmtPct(p.pnlPct), attr: ' data-pf="' + esc(p.id) + '"' }; })) + '</div>';
+    } else if (sec === 'realised') {
+      var realisedRows = t.rows.filter(function (r) { return hasImportedPnl(r.h, 'realizedPnl'); }).sort(function (a, b) { return (+b.h.realizedPnl || 0) - (+a.h.realizedPnl || 0); });
+      var realisedTotal = realisedRows.reduce(function (sum, r) { return sum + (+r.h.realizedPnl || 0); }, 0);
+      body = '<div class="card"><h3>Realised profit / loss <span class="muted small">' + realisedRows.length + ' holdings</span></h3><div class="kpi"><small>Total realised P&amp;L</small><b class="' + cls(realisedTotal) + '">' + moneyS(realisedTotal) + '</b></div><p class="hint">Imported from statement headers. This is shown separately and is not added to current value or net worth.</p></div>';
+      body += '<div class="card wide">' + tableHtml('realised', [
+        { k: 'name', label: 'Holding', v: function (r) { return r.name.toLowerCase(); }, td: function (r) { return '<td class="nm"><b>' + esc(r.name) + '</b><small>' + esc(r.h.symbol || r.h.schemeCode || r.h.isin || '') + '</small></td>'; } },
+        { k: 'member', label: 'Folder', v: function (r) { return r.member; }, td: function (r) { return '<td>' + esc(r.member) + '</td>'; } },
+        { k: 'date', label: 'Purchase date', v: function (r) { return r.h.buyDate || ''; }, td: function (r) { return '<td>' + (r.h.buyDate ? C.fmtDate(r.h.buyDate) : '—') + '</td>'; } },
+        { k: 'realized', label: 'Realised P&amp;L', num: 1, v: function (r) { return +r.h.realizedPnl; }, td: function (r) { return '<td class="num ' + cls(+r.h.realizedPnl) + '">' + moneyS(+r.h.realizedPnl) + '</td>'; } },
+        { k: 'statementUnrealised', label: 'Statement unrealised P&amp;L', num: 1, v: function (r) { return hasImportedPnl(r.h, 'statementUnrealisedPnl') ? +r.h.statementUnrealisedPnl : NaN; }, td: function (r) { return '<td class="num">' + (hasImportedPnl(r.h, 'statementUnrealisedPnl') ? moneyS(+r.h.statementUnrealisedPnl) : '—') + '</td>'; } }
+      ], realisedRows, { sort: 'realized', dir: 'desc', rowAttr: function (r) { return ' data-id="' + esc(r.id) + '"'; }, empty: 'No realised P&amp;L imported yet. Map the statement’s Realised P&amp;L column during import.' }) + '</div>';
     } else if (sec === 'heatmaps') {
       body = '<div class="card wide"><h3>My holdings heatmap <span class="muted small">size = current value · colour = today\'s % change' + (isScoped() ? ' · ' + esc(scopeName()) : ' · whole family (use the filter above)') + '</span></h3><div class="treemap big" id="rpTmap"></div>' +
         '<div class="heat-legend"><span>-4%</span><i></i><span>+4%</span></div></div>' + indicesCard('wide');
@@ -1281,8 +1794,14 @@
     } else if (sec === 'volume') {
       var vc = stockCols([{ k: 'vol', label: 'Volume', num: 1, v: function (a) { return a.volume; }, td: function (a) { return '<td class="num">' + C.fmtNum(a.volume, 0) + '</td>'; } },
         { k: 'to', label: 'Turnover', num: 1, hideSm: 1, v: function (a) { return a.turnover; }, td: function (a) { return '<td class="num">' + C.fmtShort(a.turnover) + '</td>'; } }], false);
-      body = '<div class="rp-2"><div class="card"><h3>📊 Highest volume today</h3>' + tableHtml('vh', vc, R.topVolume, { sort: 'vol', rowAttr: symAttr }) + '</div>';
+      var xc = stockCols([{ k: 'vol', label: 'Volume', num: 1, v: function (a) { return a.volume; }, td: function (a) { return '<td class="num">' + C.fmtNum(a.volume, 0) + '</td>'; } },
+        { k: 'avg', label: '3M avg', num: 1, hideSm: 1, v: function (a) { return a.avgVol; }, td: function (a) { return '<td class="num">' + (isFinite(a.avgVol) ? C.fmtNum(a.avgVol, 0) : '—') + '</td>'; } },
+        { k: 'vx', label: '× avg', num: 1, v: function (a) { return a.volX; }, td: function (a) { return '<td class="num" style="' + (isFinite(a.volX) ? heatBg(Math.min(a.volX - 1, 4), 4) : '') + '"><b>' + (isFinite(a.volX) ? a.volX.toFixed(1) + '×' : '—') + '</b></td>'; } }], false);
+      var avN = R.stocks.filter(function (a) { return isFinite(a.avgVol); }).length;
+      body = '<div class="card wide"><h3>⚡ Volume shockers <span class="muted small">today ≥ ' + (A.VOL_SHOCK || 2) + '× the 3-month average daily volume · averages ' + avN + ' / ' + R.stocks.length + '</span></h3>' + tableHtml('vs', xc, R.volShock, { sort: 'vx', rowAttr: symAttr, empty: avgVolJob ? 'Loading 3-month average volumes…' : 'No held stock is trading at ' + (A.VOL_SHOCK || 2) + '× its average volume today' }) + '</div>';
+      body += '<div class="rp-2"><div class="card"><h3>📊 Highest volume today</h3>' + tableHtml('vh', vc, R.topVolume, { sort: 'vol', rowAttr: symAttr }) + '</div>';
       body += '<div class="card"><h3>💤 Lowest volume today</h3>' + tableHtml('vl', vc, R.lowVolume, { sort: 'vol', dir: 'asc', rowAttr: symAttr }) + '</div></div>';
+      body += '<div class="card wide"><h3>Volume vs 3-month average · all stocks</h3>' + tableHtml('vva', xc, R.volVsAvg, { sort: 'vx', rowAttr: symAttr, empty: avgVolJob ? 'Loading 3-month average volumes…' : 'No averages yet (prices not loaded)' }) + '<p class="hint">Average = mean daily volume of the previous ~3 months (Yahoo Finance daily bars, today left out). Above 1× = busier than usual.</p></div>';
     } else if (sec === 'dayrange') {
       body = '<div class="card wide"><h3>Today\'s high / low <span class="muted small">position of price within the day\'s range</span></h3>' + tableHtml('dr', stockCols([
         { k: 'lo', label: 'Day low', num: 1, v: function (a) { return a.dayLow; }, td: function (a) { return '<td class="num">' + C.fmtNum(a.dayLow) + '</td>'; } },
@@ -1324,7 +1843,9 @@
     } else if (sec === 'events') body = eventsSection(t);
     else if (sec === 'share') body = shareSection(t, R);
     else if (sec === 'newlist') body = newListingsCard(R);
+    else if (sec === 'mfbroker') body = mfBrokerReport(t);
     else if (sec === 'nottrading') body = notTradingCard(t);
+    else if (sec === 'fiidii') body = fiiDiiSection();
     else if (sec === 'insights') {
       var ins = A.insights(S, ctxFull(), Object.assign(scopeOpts(), { events: evList(), dividends: divIncome() }));
       body = '<div class="card wide"><h3>Insights <span class="badge">rule-based · not investment advice</span></h3>' + (ins.length ? ins.map(insightHtml).join('') : '<div class="muted">No flags right now.</div>') + '</div>';
@@ -1334,7 +1855,10 @@
       });
     }
     el.innerHTML = x + '<div class="rp-body">' + body + '</div>';
-    $$('[data-rp]', el).forEach(function (b) { b.onclick = function () { rpSec = b.getAttribute('data-rp'); renderReports(el); }; });
+    $$('[data-rp]', el).forEach(function (b) { b.onclick = function () { rpSec = b.getAttribute('data-rp'); renderReports(el); renderDrawerReports(); }; });
+    var rpp = $('#rpPin', el); if (rpp) rpp.onclick = function () { var id = rpp.getAttribute('data-pin'); if (spItems().indexOf(id) >= 0) return toast('Already in the side panel · long-press its slot to remove'); pinToPanel(id); renderReports(el); renderDrawerReports(); };
+    $$('[data-mfplatgo]', el).forEach(function (n) { n.onclick = function () { mfFilter.plat = n.getAttribute('data-mfplatgo'); setTab('mfs'); }; });
+    if (sec === 'mfbroker') $$('.list-item[data-id]', el).forEach(function (n) { n.onclick = function () { openStockSheet(n.getAttribute('data-id')); }; });
     $$('[data-act="unpriced"]', el).forEach(function (n) { n.onclick = showUnpriced; });
     $$('.bar-row[data-pf]', el).forEach(function (n) { n.onclick = function () { openPortfolioReport(n.getAttribute('data-pf')); }; });
     if ($('#dStock', el)) Charts.donut($('#dStock', el), stockAlloc(R.stocks, 10), { size: 140 });
@@ -1345,6 +1869,296 @@
     if ($('#rpTmap', el)) drawTreemap($('#rpTmap', el), treemapItems(t.rows, 150));
     ensureStats(); ensureEvents(); if (sec === 'heatmaps') loadIndices();
     if (sec === 'nottrading') ensureVol();
+    if (sec === 'volume') ensureAvgVol();
+    if (sec === 'fiidii') { ensureFiiDii(); bindFiiDii(el); }
+  }
+  // 2.19.1: is today's daily candle formed? (IST clock, NSE 9:15 am - 3:30 pm, weekends and holidays.js)
+  function isTradingDay(k) { var wd = new Date(Date.parse(k + 'T00:00:00Z')).getUTCDay(); return wd !== 0 && wd !== 6 && !(window.Holidays && Holidays.isHoliday(k)); }
+  function prevTradingDay(k) { var d = new Date(Date.parse(k + 'T00:00:00Z')); for (var g = 0; g < 15; g++) { d.setUTCDate(d.getUTCDate() - 1); var x = d.toISOString().slice(0, 10); if (isTradingDay(x)) return x; } return k; }
+  function shortDay(k) { return k ? fmtDay(Date.parse(k + 'T00:00:00Z')).replace(/ \d{4}$/, '') : '—'; }
+  // latestDay: newest candle date in the data ('YYYY-MM-DD'). Returns { session, text, kind: live|formed|pending|closed|early }
+  function candleState(latestDay) {
+    var ist = new Date(Date.now() + 19800000), today = ist.toISOString().slice(0, 10), mins = ist.getUTCHours() * 60 + ist.getUTCMinutes();
+    var trading = isTradingDay(today), prev = prevTradingDay(today), session = trading && mins >= 555 ? today : prev;
+    var has = latestDay && latestDay >= session, lastTxt = latestDay ? shortDay(latestDay) : '—';
+    if (!trading) return { session: session, kind: 'closed', text: '🕯️ No candle today: market closed (' + (window.Holidays && Holidays.name(today) ? Holidays.name(today) : 'weekend') + '). Latest candle ' + lastTxt + (has ? ', formed.' : ' (the ' + shortDay(session) + ' candle is not in the data yet).') };
+    if (mins < 555) return { session: session, kind: 'early', text: '🕯️ Today\'s candle not formed yet: market opens 9:15 am. Using the ' + lastTxt + ' candle' + (has ? '.' : ' (the ' + shortDay(session) + ' candle is not in the data yet).') };
+    if (mins < 930) return { session: session, kind: 'live', text: '🕯️ Today\'s candle is still forming (live, about 15 min delayed). Signals confirm only after the 3:30 pm close.' };
+    return has ? { session: session, kind: 'formed', text: '🕯️ Today\'s candle formed (closed 3:30 pm).' } : { session: session, kind: 'pending', text: '🕯️ Today\'s candle not in the data yet: using ' + lastTxt + '. Tap Rescan after about 4 pm.' };
+  }
+  // ---------------- 2.19.0: FII / DII activity, one-day strategies, chart patterns ----------------
+  function sigUniverse() { return (S.settings && S.settings.sigUniverse) || 'held'; }
+  function heldStockSet(scoped) {
+    var set = {};
+    S.holdings.forEach(function (h) { if (h.type === 'stock' && h.symbol && h.position !== 'short' && h.status !== 'unlisted' && h.status !== 'delisted' && (!scoped || inScope(h.memberId))) set[C.yahooSymbol(h.symbol, h.exchange)] = h; });
+    return set;
+  }
+  function majorSyms() { return (C.CAP_LARGE_LIST || []).slice(0, 100).map(function (s) { return C.yahooSymbol(s, 'NSE'); }); }
+  var SIG = { gen: 0, job: null, done: 0, total: 0, err: '', tried: {}, local: 0, net: 0, t0: 0, ms: 0, last: null };
+  function sigFresh(e) {
+    if (!e || !e.ts) return false;
+    if (istDayKey(e.ts) !== istDayKey()) return false;
+    var ist = new Date(Date.now() + 19800000), mins = ist.getUTCHours() * 60 + ist.getUTCMinutes(), today = ist.toISOString().slice(0, 10), age = Date.now() - e.ts;
+    if (!isTradingDay(today)) return true;
+    if (mins >= 555 && mins < 930) return age < 30 * 60000;                 // live candle: rescan every 30 min
+    var ets = new Date(e.ts + 19800000), emins = ets.getUTCHours() * 60 + ets.getUTCMinutes();
+    if (mins >= 935 && emins < 935) return false;                          // first look after the close: pick up the formed candle
+    if (mins >= 930 && e.day && e.day < today) return age < 20 * 60000;    // today's candle still missing: retry every 20 min
+    return true;
+  }
+  // 2.20.0: scan only the selected universe (Nifty 100 no longer waits on every held stock); daily candles kept per stock
+  // per IST day in IndexedDB (js/barstore.js) so a rescan the same day reads the device; 4 spark batches in flight
+  // (the relay lane still caps them at its own rate); results paint as each batch lands.
+  function sigWant() {
+    var uni = sigUniverse(), want = uni === 'major' ? [] : Object.keys(heldStockSet(true));
+    if (uni !== 'held') majorSyms().forEach(function (y) { if (want.indexOf(y) < 0) want.push(y); });
+    return want;
+  }
+  function sigCompute(y, bb) {
+    if (!bb || bb.c.length < 60) { CACHE.sig[y] = { ts: Date.now(), s: [], p: [], n: bb ? bb.c.length : 0 }; return; }
+    var k = bb.c.length - 1, lc = Signals.lastCandle(bb), ad = Signals.advice(bb);
+    CACHE.sig[y] = { ts: Date.now(), day: lc.day, real: lc.real, cnd: [lc.o, lc.h, lc.l, lc.c], at: bb.t[k], c: bb.c[k], chg: (bb.c[k] / bb.c[k - 1] - 1) * 100, s: Signals.strategies(bb), p: Signals.patterns(bb), n: bb.c.length,
+      a: ad ? { v: ad.verdict, w: ad.why, d50: ad.d50, d200: ad.d200, pos: ad.pos52 } : null };
+  }
+  var sigPaintT = 0;
+  function sigPaint(now) {
+    if (tab !== 'signals') return;
+    if (now) { clearTimeout(sigPaintT); sigPaintT = 0; render(true); return; }
+    if (!sigPaintT) sigPaintT = setTimeout(function () { sigPaintT = 0; if (tab === 'signals') render(true); }, 350);
+  }
+  function sigCacheOpts(y, rec, force, now, cs, today, live, needAfter) {
+    var q = CACHE.quotes[y], logged = CACHE.candles && CACHE.candles[y] && CACHE.candles[y][today];
+    return { fetchedDay: rec && rec.d, today: today, session: cs.session, live: live, force: force, age: rec ? now - rec.ts : Infinity, fetchedTs: rec ? rec.ts : 0, quoteTs: logged && q && q.ts ? q.ts : 0, needAfter: needAfter };
+  }
+  function ensureSignals(force, bg, list) {
+    if (SIG.job) return SIG.job;
+    CACHE.sig = CACHE.sig || {};
+    var want = list || sigWant(), now = Date.now();
+    // 2.19.1: never retry a symbol on its own within 3 min (a failed fetch used to re-render and re-fetch in a loop)
+    var syms = want.filter(function (y) { return force || (!sigFresh(CACHE.sig[y]) && !(now - (SIG.tried[y] || 0) < 3 * 60000)); });
+    if (!syms.length) return Promise.resolve();
+    SIG.done = 0; SIG.total = syms.length; SIG.err = ''; SIG.local = 0; SIG.net = 0; SIG.t0 = now; SIG.ms = 0;
+    var today = istDayKey(now), ist = new Date(now + 19800000), mins = ist.getUTCHours() * 60 + ist.getUTCMinutes();
+    var cs = candleState(''), trading = isTradingDay(today), live = trading && mins >= 555 && mins < 930;
+    var needAfter = trading && mins >= 935 ? Date.parse(today + 'T10:05:00Z') : 0; // 3:35 pm IST: the formed candle
+    SIG.job = (window.BarStore ? BarStore.all() : Promise.resolve({})).then(function (store) {
+      var net = [];
+      syms.forEach(function (y) {
+        var rec = store[y], bb = rec && rec.b ? Signals.mergeCandles(Signals.cloneBars(rec.b), (CACHE.candles || {})[y]) : null;
+        if (bb && Signals.cacheUsable(bb, sigCacheOpts(y, rec, !!force, now, cs, today, live, needAfter))) { sigCompute(y, bb); SIG.done++; SIG.local++; }
+        else net.push(y);
+      });
+      net.forEach(function (y) { SIG.tried[y] = now; });
+      if (SIG.done) sigPaint(true);
+      var batches = []; for (var i = 0; i < net.length; i += 20) batches.push(net.slice(i, i + 20));
+      var gen = SIG.gen;
+      return pool(batches, 4, function (b) {
+        if (gen !== SIG.gen) { SIG.done += b.length; b.forEach(function (y) { delete SIG.tried[y]; }); return null; } // universe changed: drop the rest of this scan
+        return yahoo('/v7/finance/spark?symbols=' + b.map(encodeURIComponent).join(',') + '&range=1y&interval=1d', !bg).then(function (t) {
+          var B = Signals.bars(t), ts = Date.now();
+          b.forEach(function (y) {
+            if (B[y] && window.BarStore) BarStore.put(y, { d: today, ts: ts, b: B[y] });
+            sigCompute(y, B[y] ? Signals.mergeCandles(Signals.cloneBars(B[y]), (CACHE.candles || {})[y]) : null);
+          });
+          SIG.net += b.length;
+        }, function (e) { SIG.err = (e && e.message) || 'Yahoo unavailable'; }).then(function () { SIG.done += b.length; sigPaint(); });
+      });
+    }).then(function () { SIG.ms = Date.now() - SIG.t0; SIG.last = { n: SIG.total, local: SIG.local, ms: SIG.ms }; SIG.job = null; saveCache(); sigPaint(true); if (window.BarStore && !ensureSignals._pruned) { ensureSignals._pruned = 1; BarStore.prune(10); } },
+      function () { SIG.job = null; });
+    return SIG.job;
+  }
+  // 2.19.1: once the scans have been used, keep them current in the background (after the close it picks up the formed candle)
+  setTimeout(function bgSig() { try { if (CACHE.sig && Object.keys(CACHE.sig).length && !document.hidden) ensureSignals(false, true); } catch (e) { } setTimeout(bgSig, 20 * 60000); }, 30000);
+  function sigRows(t, pick) {
+    var held = heldStockSet(true), uni = sigUniverse(), list = [];
+    var sess = candleState('').session;
+    var keys = uni === 'major' ? majorSyms() : Object.keys(held);
+    if (uni === 'both') majorSyms().forEach(function (y) { if (keys.indexOf(y) < 0) keys.push(y); });
+    keys.forEach(function (y) {
+      var e = (CACHE.sig || {})[y]; if (!e) return;
+      var h = held[y];
+      (pick(e) || []).forEach(function (hit) {
+        list.push({ ys: y, hit: hit, held: !!h, session: sess, stale: !!(e.day && e.day < sess), cnd: e.real ? e.cnd : null, label: h ? C.stockLabel(h) : y.replace(/\.(NS|BO)$/, ''), price: e.c, chg: e.chg, at: e.at });
+      });
+    });
+    return list;
+  }
+  function sigHead(kind) {
+    var uni = sigUniverse(), held = Object.keys(heldStockSet(true)).length;
+    var any = Object.keys(CACHE.sig || {}).map(function (k) { return CACHE.sig[k]; }).filter(function (e) { return e && e.at; });
+    var at = any.reduce(function (m, e) { return Math.max(m, e.at || 0); }, 0);
+    var x = '<div class="card wide sig-top"><div class="row between wrap gap"><div class="chips sig-uni">' +
+      [['held', 'My stocks · ' + held], ['major', 'Major stocks · Nifty 100'], ['both', 'Both']].map(function (u) { return '<button type="button" class="chip' + (uni === u[0] ? ' on' : '') + '" data-siguni="' + u[0] + '">' + esc(u[1]) + '</button>'; }).join('') +
+      '</div><div class="row gap"><button type="button" class="btn sm ghost" id="sigSuggest">💡 Suggestions</button><button type="button" class="btn sm ghost" id="sigReload">⟳ Rescan</button></div></div>';
+    if (SIG.job) x += '<div class="pstat">🔎 Scanning daily charts <span>' + SIG.done + ' / ' + SIG.total + (SIG.local ? ' · ' + SIG.local + ' from this device' : '') + '</span><div class="prog"><i style="width:' + (SIG.total ? SIG.done / SIG.total * 100 : 0).toFixed(0) + '%"></i></div></div>';
+    else if (SIG.err) x += '<p class="hint warn-t">Some charts did not load (' + esc(SIG.err) + '). Tap Rescan to try again.</p>';
+    else if (SIG.last) x += '<p class="hint" style="margin:6px 0 0">Last scan: ' + SIG.last.n + ' stock' + (SIG.last.n === 1 ? '' : 's') + ' in ' + (SIG.last.ms / 1000).toFixed(1) + ' s' + (SIG.last.local ? ' (' + SIG.last.local + ' from today\'s saved candles)' : '') + '.</p>';
+    var days = any.map(function (e) { return e.day || (e.at ? istDayKey(e.at) : ''); }).filter(Boolean).sort(), cs = candleState(days[days.length - 1]);
+    var realN = any.filter(function (e) { return e.real; }).length;
+    x += '<p class="cndl ' + cs.kind + '">' + esc(cs.text) + (any.length ? ' <small>' + realN + ' of ' + any.length + ' with a true open-high-low candle; the rest close-only.</small>' : '') + '</p>';
+    x += '<p class="hint" style="margin:6px 0 0">' + (kind === 'strategy' ? 'Setups for the next trading session.' : 'Patterns from swing highs / lows over the last ~6 months.') + ' Rule-based screens on Yahoo daily data, not investment advice.</p></div>';
+    return x;
+  }
+  var sigBias = 'bull', patOpen = {};
+  function sigTable(id, rows, extraCol) {
+    var cols = [{ k: 's', label: 'Stock', v: function (r) { return r.label; }, td: function (r) { return '<td class="nm"><b>' + esc(r.label) + '</b>' + (r.held ? ' <span class="badge">HELD</span>' : '') + (r.stale ? ' <span class="badge neg" title="No candle for the latest session">no ' + esc(shortDay(r.session)) + ' candle</span>' : '') + '<small>' + esc(r.hit.why) + (r.cnd ? ' · O ' + C.fmtNum(r.cnd[0], 1) + ' H ' + C.fmtNum(r.cnd[1], 1) + ' L ' + C.fmtNum(r.cnd[2], 1) + ' C ' + C.fmtNum(r.cnd[3], 1) : '') + '</small></td>'; } },
+      { k: 'p', label: 'Price', num: 1, v: function (r) { return r.price; }, td: function (r) { return '<td class="num">' + (isFinite(r.price) ? C.fmtINR(r.price) : '—') + '</td>'; } },
+      { k: 'c', label: 'Day', num: 1, v: function (r) { return r.chg; }, td: function (r) { return fmtPctCell(r.chg, 6); } }];
+    if (extraCol) cols.push(extraCol);
+    return tableHtml(id, cols, rows, { sort: 'c', rowAttr: function (r) { return ' data-sigsym="' + esc(r.ys) + '"'; }, empty: SIG.job ? 'Scanning…' : 'No stocks right now' });
+  }
+  function strategySection(t) {
+    var rows = sigRows(t, function (e) { return e.s; });
+    var x = sigHead('strategy');
+    x += '<div class="chips sig-bias">' + [['bull', '🟢 Bullish'], ['bear', '🔴 Bearish']].map(function (b) { var n = rows.filter(function (r) { return r.hit.bias === b[0]; }).length; return '<button type="button" class="chip' + ((sigBias === 'neutral' ? 'bull' : sigBias) === b[0] ? ' on' : '') + '" data-sigbias="' + b[0] + '">' + b[1] + ' · ' + n + '</button>'; }).join('') + '</div>';
+    Signals.STRATS.filter(function (s) { return s.bias === (sigBias === 'neutral' ? 'bull' : sigBias); }).forEach(function (s) {
+      var rs = rows.filter(function (r) { return r.hit.k === s.k; });
+      x += '<div class="card wide sig-card"><h3>' + s.icon + ' ' + esc(s.label) + ' <span class="muted small">' + rs.length + ' stock' + (rs.length === 1 ? '' : 's') + '</span></h3><p class="hint" style="margin-top:0">' + esc(s.what) + '</p>' + sigTable('sg_' + s.k, rs) + '</div>';
+    });
+    return x;
+  }
+  function patternSection(t) {
+    var rows = sigRows(t, function (e) { return e.p; });
+    var x = sigHead('patterns');
+    var stageCol = { k: 'st', label: 'Status', v: function (r) { return r.hit.stage; }, td: function (r) { var b = r.hit.bias, st = r.hit.stage; return '<td><span class="badge ' + (b === 'bull' ? 'pos' : b === 'bear' ? 'neg' : '') + '">' + esc(r.hit.name) + '</span><small>' + (st === 'breakout' ? '⬆ Breakout' : st === 'breakdown' ? '⬇ Breakdown' : '… Forming') + '</small></td>'; } };
+    // 2.21.0: patterns split Bullish / Bearish (and Neutral when a symmetrical triangle or flat channel has not broken yet)
+    var nNeu = rows.filter(function (r) { return r.hit.bias !== 'bull' && r.hit.bias !== 'bear'; }).length;
+    var pb = sigBias === 'neutral' && !nNeu ? 'bull' : sigBias;
+    x += '<div class="chips sig-bias">' + [['bull', '🟢 Bullish'], ['bear', '🔴 Bearish']].concat(nNeu ? [['neutral', '⚪ Neutral']] : []).map(function (b) { var n = rows.filter(function (r) { return b[0] === 'neutral' ? (r.hit.bias !== 'bull' && r.hit.bias !== 'bear') : r.hit.bias === b[0]; }).length; return '<button type="button" class="chip' + (pb === b[0] ? ' on' : '') + '" data-sigbias="' + b[0] + '">' + b[1] + ' · ' + n + '</button>'; }).join('') + '</div>';
+    rows = rows.filter(function (r) { return pb === 'neutral' ? (r.hit.bias !== 'bull' && r.hit.bias !== 'bear') : r.hit.bias === pb; });
+    Signals.PATTERNS.forEach(function (P) {
+      var rs = rows.filter(function (r) { return r.hit.k === P.k; }), open = !!patOpen[P.k];
+      x += '<div class="card wide pat-card' + (open ? ' open' : '') + '"><button type="button" class="pat-head" data-patk="' + P.k + '"><span class="pat-ic">' + P.icon + '</span><span class="pat-t"><b>' + esc(P.label) + '</b><small>' + esc(P.what) + '</small></span><span class="pat-n">' + rs.length + ' stock' + (rs.length === 1 ? '' : 's') + ' ' + (open ? '▴' : '▾') + '</span></button>' +
+        (open ? sigTable('pt_' + P.k, rs, stageCol) : '') + '</div>';
+    });
+    return x;
+  }
+  // ---------------- 2.20.0: Signals page (chart patterns + one-day strategies, out of Reports) ----------------
+  function renderSignals(el) {
+    var t = C.summarize(S, ctx(), scopeOpts());
+    var x = '<div class="chips rp-chips sig-secs">' + SIG_SECTIONS.map(function (s) { return '<button class="chip' + (sigSec === s[0] ? ' on' : '') + '" data-sigsec="' + s[0] + '">' + s[1] + '</button>'; }).join('') + '</div>';
+    var pinned = spItems().indexOf('rp:' + sigSec) >= 0, rm = RP_META[sigSec];
+    x += '<div class="rp-pinbar"><span class="muted small">' + rm[0] + ' ' + esc(rm[1]) + '</span><button type="button" class="btn sm ghost' + (pinned ? ' on' : '') + '" id="rpPin" data-pin="rp:' + esc(sigSec) + '">' + (pinned ? '📌 In side panel' : '📌 Add to side panel') + '</button></div>';
+    x += '<div class="rp-body">' + (sigSec === 'strategy' ? strategySection(t) : patternSection(t)) + '</div>';
+    el.innerHTML = x;
+    $$('[data-sigsec]', el).forEach(function (b) { b.onclick = function () { sigSec = b.getAttribute('data-sigsec'); render(true); if ($('#drawerRp')) renderDrawerReports(); }; });
+    var pb = $('#rpPin', el); if (pb) pb.onclick = function () { var id = pb.getAttribute('data-pin'); if (spItems().indexOf(id) >= 0) toast('Already in the side panel'); else pinToPanel(id); render(true); };
+    bindTables(el, function () { render(true); });
+    bindSignals(el);
+    ensureSignals();
+  }
+  function bindSignals(el) {
+    $$('[data-siguni]', el).forEach(function (b) { b.onclick = function () { var u = b.getAttribute('data-siguni'); if (u === sigUniverse()) return; S.settings.sigUniverse = u; saveUi(); SIG.gen++; var j = SIG.job; render(true); if (j) j.then(function () { ensureSignals(); }); }; });
+    $$('[data-sigbias]', el).forEach(function (b) { b.onclick = function () { sigBias = b.getAttribute('data-sigbias'); render(true); }; });
+    $$('[data-patk]', el).forEach(function (b) { b.onclick = function () { var k = b.getAttribute('data-patk'); patOpen[k] = !patOpen[k]; render(true); }; });
+    var rl = $('#sigReload', el); if (rl) rl.onclick = function () { if (SIG.job) return toast('Scan already running'); ensureSignals(true); render(true); };
+    var sgb = $('#sigSuggest', el); if (sgb) sgb.onclick = function () { openSuggestions(); };
+    $$('tr[data-sigsym]', el).forEach(function (tr) { tr.onclick = function () {
+      var ys = tr.getAttribute('data-sigsym');
+      if (heldStockSet(false)[ys]) return openStockBySym(ys);
+      window.open('https://www.nseindia.com/get-quotes/equity?symbol=' + encodeURIComponent(ys.replace(/\.(NS|BO)$/, '')), '_blank', 'noopener');
+    }; });
+  }
+
+  // FII / DII: NSE cash-market provisional figures (Rs crore) + FII F&O open interest from the participant-wise OI file (contracts)
+  var FD = { job: null, err: '', oiErr: '', tried: 0 };
+  function nseDayKeys(n) { // last n trading days (IST), newest first, today included only after 6 pm
+    var out = [], d = new Date(Date.now() + 19800000);
+    if (d.getUTCHours() < 18) d.setUTCDate(d.getUTCDate() - 1);
+    for (var g = 0; out.length < n && g < 20; g++, d.setUTCDate(d.getUTCDate() - 1)) {
+      var k = d.toISOString().slice(0, 10), wd = d.getUTCDay();
+      if (wd === 0 || wd === 6 || (window.Holidays && Holidays.isHoliday(k))) continue;
+      out.push(k);
+    }
+    return out;
+  }
+  function oiUrl(k, host) { var p = k.split('-'); return 'https://' + host + '/content/nsccl/fao_participant_oi_' + p[2] + p[1] + p[0] + '.csv'; }
+  function fetchOI(k) {
+    CACHE.fiiOI = CACHE.fiiOI || {};
+    if (CACHE.fiiOI[k]) return Promise.resolve(CACHE.fiiOI[k]);
+    return httpGet(oiUrl(k, 'nsearchives.nseindia.com'), null, { pri: true }).catch(function () { return httpGet(oiUrl(k, 'archives.nseindia.com'), null, { pri: true }); }).then(function (t) {
+      var r = Signals.parseParticipantOI(t); r.key = k; CACHE.fiiOI[k] = r;
+      var ks = Object.keys(CACHE.fiiOI).sort(); while (ks.length > 12) delete CACHE.fiiOI[ks.shift()];
+      return r;
+    });
+  }
+  function ensureFiiDii(force) {
+    if (FD.job) return FD.job;
+    CACHE.fiidii = CACHE.fiidii || { hist: {} };
+    var c = CACHE.fiidii, fresh = c.ts && Date.now() - c.ts < (c.date && fdKey(c.date) === nseDayKeys(1)[0] ? 6 * 3600000 : 20 * 60000);
+    var keys = nseDayKeys(3), needOI = !(CACHE.fiiOI || {})[keys[0]] || !(CACHE.fiiOI || {})[keys[1]];
+    if (fresh && !needOI && !force) return Promise.resolve();
+    if (!force && Date.now() - FD.tried < 3 * 60000) return Promise.resolve(); // 2.19.1: no automatic retry loop
+    FD.tried = Date.now(); FD.err = ''; FD.oiErr = '';
+    var cash = (fresh && !force) ? Promise.resolve() : httpGet('https://www.nseindia.com/api/fiidiiTradeReact', null, { pri: true }).then(function (t) {
+      var r = Signals.parseFiiDii(t);
+      c.ts = Date.now(); c.date = r.date; c.fii = r.fii; c.dii = r.dii;
+      if (r.date) { c.hist[fdKey(r.date)] = { fii: r.fii.net, dii: r.dii ? r.dii.net : null }; var hk = Object.keys(c.hist).sort(); while (hk.length > 60) delete c.hist[hk.shift()]; }
+    }, function (e) { FD.err = (e && e.message) || 'NSE unavailable'; });
+    // newest OI file may not be out yet: walk back until two consecutive days load
+    var oi = fetchOI(keys[0]).then(function () { return fetchOI(keys[1]); }, function () { return fetchOI(keys[1]).then(function () { return fetchOI(keys[2]); }); })
+      .catch(function (e) { FD.oiErr = (e && e.message) || 'NSE archive unavailable'; });
+    FD.job = Promise.all([cash, oi]).then(function () { FD.job = null; saveCache(); if (tab === 'reports' && rpSec === 'fiidii') render(true); });
+    return FD.job;
+  }
+  var MON = { JAN: '01', FEB: '02', MAR: '03', APR: '04', MAY: '05', JUN: '06', JUL: '07', AUG: '08', SEP: '09', OCT: '10', NOV: '11', DEC: '12' };
+  function fdKey(s) { var m = String(s).match(/(\d{1,2})[-\s]([A-Za-z]{3})[a-z]*[-\s,]+(\d{4})/); return m ? m[3] + '-' + MON[m[2].toUpperCase()] + '-' + ('0' + m[1]).slice(-2) : String(s); }
+  function crS(v) { return isFinite(v) ? (v > 0 ? '+' : v < 0 ? '−' : '') + C.fmtNum(Math.abs(v), 2) : '—'; }
+  function fdBar(v, max) { var w = Math.min(50, Math.abs(v) / (max || 1) * 50); return '<span class="fd-bar"><i class="' + (v >= 0 ? 'pos' : 'neg') + '" style="width:' + w.toFixed(1) + '%;' + (v >= 0 ? 'left:50%' : 'right:50%') + '"></i></span>'; }
+  function fiiDiiSection() {
+    var c = CACHE.fiidii || {}, x = '';
+    x += '<div class="card wide fd-card"><div class="row between wrap gap"><h3 style="margin:0">🏛️ FII / DII activity <span class="muted small">' + (c.date ? esc(c.date) : '') + ' · net buy / (sell), ₹ crore</span></h3><button type="button" class="btn sm ghost" id="fdReload">⟳ Reload</button></div>';
+    if (FD.job && !c.fii) x += '<div class="pstat">Loading from NSE…</div>';
+    if (FD.err) x += '<p class="hint warn-t">NSE cash figures did not load (' + esc(FD.err) + ').</p>';
+    if (c.fii) {
+      var rows = [['FII / FPI · cash (prov.)', c.fii], ['DII · cash (prov.)', c.dii]].filter(function (r) { return r[1]; });
+      var mx = Math.max.apply(null, rows.map(function (r) { return Math.abs(r[1].net); }));
+      x += '<div class="fd-rows">' + rows.map(function (r) { return '<div class="fd-row"><span class="fd-l">' + r[0] + '<small>Buy ' + C.fmtNum(r[1].buy, 2) + ' · Sell ' + C.fmtNum(r[1].sell, 2) + '</small></span>' + fdBar(r[1].net, mx) + '<b class="' + cls(r[1].net) + '">' + crS(r[1].net) + '</b></div>'; }).join('') + '</div>';
+    }
+    x += '</div>';
+    // F&O open interest
+    var ks = Object.keys(CACHE.fiiOI || {}).sort().reverse(), a = ks[0] && CACHE.fiiOI[ks[0]], b = ks[1] && CACHE.fiiOI[ks[1]];
+    x += '<div class="card wide fd-card"><h3>📜 FII derivatives · open interest <span class="muted small">' + (a ? esc(a.asOn || fmtDay(Date.parse(a.key))) : '') + ' · contracts' + (b ? ' · change vs ' + esc(b.asOn || b.key) : '') + '</span></h3>';
+    if (!a) x += FD.job ? '<div class="pstat">Loading NSE participant-wise OI…</div>' : '<p class="hint warn-t">NSE F&amp;O file did not load' + (FD.oiErr ? ' (' + esc(FD.oiErr) + ')' : '') + '.</p>';
+    else {
+      var f = a.fii, p = b ? b.fii : null;
+      var items = [['Index futures', f.idxFutLong, f.idxFutShort, p && p.idxFutLong, p && p.idxFutShort], ['Stock futures', f.stkFutLong, f.stkFutShort, p && p.stkFutLong, p && p.stkFutShort],
+        ['Index calls', f.idxCallLong, f.idxCallShort, p && p.idxCallLong, p && p.idxCallShort], ['Index puts', f.idxPutLong, f.idxPutShort, p && p.idxPutLong, p && p.idxPutShort]];
+      var mx2 = Math.max.apply(null, items.map(function (r) { return Math.abs(r[1] - r[2]) || 1; }));
+      x += '<div class="fd-rows">' + items.map(function (r) {
+        var net = r[1] - r[2], chg = p ? net - (r[3] - r[4]) : NaN, lp = r[1] + r[2] ? r[1] / (r[1] + r[2]) * 100 : NaN;
+        return '<div class="fd-row"><span class="fd-l">FII ' + r[0] + '<small>Long ' + C.fmtNum(r[1], 0) + ' · Short ' + C.fmtNum(r[2], 0) + (isFinite(lp) ? ' · ' + lp.toFixed(0) + '% long' : '') + '</small></span>' + fdBar(net, mx2) +
+          '<b class="' + cls(net) + '">' + crS(net).replace(/\.00$/, '') + (isFinite(chg) ? '<small class="' + cls(chg) + '">' + (chg > 0 ? '+' : chg < 0 ? '−' : '') + C.fmtNum(Math.abs(chg), 0) + ' d/d</small>' : '') + '</b></div>';
+      }).join('') + '</div><p class="hint">Net = long − short open contracts held by FIIs (NSE participant-wise OI). For index puts, a net long position is a bearish hedge.</p>';
+    }
+    x += '</div>';
+    var hk = Object.keys((c.hist) || {}).sort().reverse();
+    if (hk.length > 1) x += '<div class="card wide"><h3>📅 Recent days <span class="muted small">₹ crore · collected as you open this report</span></h3><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Date</th><th class="num">FII / FPI</th><th class="num">DII</th></tr></thead><tbody>' +
+      hk.slice(0, 20).map(function (k) { var r = c.hist[k]; return '<tr><td>' + fmtDay(Date.parse(k)) + '</td><td class="num ' + cls(r.fii) + '">' + crS(r.fii) + '</td><td class="num ' + cls(r.dii) + '">' + crS(r.dii) + '</td></tr>'; }).join('') + '</tbody></table></div></div>';
+    x += '<p class="hint">Cash figures are NSE\'s provisional numbers for NSE, BSE and MSEI combined, published after market hours (about 6–7 pm). The F&amp;O file comes out in the evening too.</p>';
+    return x;
+  }
+  function bindFiiDii(el) { var b = $('#fdReload', el); if (b) b.onclick = function () { ensureFiiDii(true); toast('Reloading from NSE…'); renderReports(el); }; }
+
+  // 2.11.0: Reports › Mutual funds by broker (broker / distributor / platform of each fund)
+  function mfBrokerReport(t) {
+    var rows = t.rows.filter(function (r) { return r.type === 'mf'; });
+    var g = platformGroups(rows), tot = rows.reduce(function (s, r) { return s + r.value; }, 0);
+    var cols = [{ k: 'p', label: 'Broker / platform', v: function (x) { return x.key; }, td: function (x) { return '<td class="nm"><b>' + esc(x.label) + '</b><small>' + esc(x.people.join(', ')) + '</small></td>'; } },
+      { k: 'n', label: 'Schemes', num: 1, v: function (x) { return x.n; }, td: function (x) { return '<td class="num">' + x.n + '</td>'; } },
+      { k: 'i', label: 'Invested', num: 1, hideSm: 1, v: function (x) { return x.inv; }, td: function (x) { return '<td class="num">' + money(x.inv) + '</td>'; } },
+      { k: 'v', label: 'Value', num: 1, v: function (x) { return x.val; }, td: function (x) { return '<td class="num"><b>' + money(x.val) + '</b></td>'; } },
+      { k: 'g', label: 'Gain %', num: 1, v: function (x) { return x.inv ? (x.val - x.inv) / x.inv * 100 : NaN; }, td: function (x) { return fmtPctCell(x.inv ? (x.val - x.inv) / x.inv * 100 : NaN, 60); } },
+      { k: 'w', label: 'Share', num: 1, hideSm: 1, v: function (x) { return x.val / (tot || 1); }, td: function (x) { return '<td class="num">' + (x.val / (tot || 1) * 100).toFixed(1) + '%</td>'; } }];
+    var x = '<div class="card wide"><h3>🧺 Mutual funds by broker / platform <span class="muted small">' + rows.length + ' schemes · ' + esc(scopeName()) + ' · tap a broker to see its funds</span></h3>' + tableHtml('mfb', cols, g, { sort: 'v', rowAttr: function (x) { return ' data-mfplatgo="' + esc(x.key) + '"'; }, empty: 'No mutual funds in this view' }) +
+      '<p class="hint">Broker = the platform / distributor the fund was bought through: set on the fund (Edit › Broker / platform), else the sub-folder\'s broker, else the statement it came from (CAMS / KFintech CAS = bought direct or via an RTA).</p></div>';
+    g.forEach(function (grp) {
+      x += '<div class="card"><h3>' + esc(grp.label) + ' <span class="muted small">' + grp.n + ' · ' + C.fmtShort(grp.val) + '</span></h3>' + grp.rows.sort(function (a, b) { return b.value - a.value; }).map(function (r) {
+        var m = member(r.memberId), p = m && person(m.personId);
+        return '<div class="list-item" data-id="' + esc(r.id) + '"><div class="grow"><div class="li-title">' + esc(r.name) + '</div><div class="li-sub">' + esc((p ? p.name : '') + (r.h.folio ? ' · Folio ' + r.h.folio : '')) + '</div></div><div class="li-right"><b>' + money(r.value) + '</b><span class="' + cls(r.pnl) + '">' + C.fmtPct(r.pnlPct) + '</span></div></div>';
+      }).join('') + '</div>';
+    });
+    return x;
   }
 
   // ================= 2.7.9: new listings report =================
@@ -1367,11 +2181,13 @@
   // Held stocks with no price ever found, no trade for 90 days, or zero volume over 3 months. A virtual view: data stays in its folder
   // unless the user moves it to a real "Not trading" sub-folder.
   var volJob = null, VOL_TTL = 7 * 86400000;
+  var volTried = {};
   function ensureVol(force) {
     if (volJob) return volJob;
     CACHE.vol3m = CACHE.vol3m || {};
-    var syms = A.volumeCandidates(C.summarize(S, ctx(), {}).rows, CACHE.quotes).filter(function (sy) { var v = CACHE.vol3m[sy]; return force || !v || Date.now() - v.ts > VOL_TTL; });
+    var syms = A.volumeCandidates(C.summarize(S, ctx(), {}).rows, CACHE.quotes).filter(function (sy) { var v = CACHE.vol3m[sy]; return force || ((!v || Date.now() - v.ts > VOL_TTL) && !(Date.now() - (volTried[sy] || 0) < 5 * 60000)); });
     if (!syms.length) return Promise.resolve();
+    syms.forEach(function (sy) { volTried[sy] = Date.now(); });
     var batches = [], need = []; for (var i = 0; i < syms.length; i += 20) batches.push(syms.slice(i, i + 20));
     function put(sy, v) { CACHE.vol3m[sy] = { ts: Date.now(), sum: v.sum, bars: v.bars }; }
     volJob = pool(batches, 2, function (b) {
@@ -1540,7 +2356,7 @@
         var xr = A.portfolioXirr(t.rows), dv = divIncome();
         var x = '<div class="dgrid">';
         x += '<div class="card hero span2" style="background:linear-gradient(135deg,' + esc(m.color || '#3d6bff') + ',var(--accent2))"><div class="lbl">' + esc(m.name) + ' · ' + t.rows.length + ' holdings</div><div class="big">' + C.fmtINR(t.value, 0) + '</div>';
-        x += '<div class="grid3"><div><small>Cost basis</small><b>' + C.fmtShort(t.invested) + '</b></div><div><small>Gain / loss</small><b>' + sgn(t.pnl, C.fmtShort) + '</b><small>' + C.fmtPct(t.pnlPct) + '</small></div><div><small>Today</small><b>' + sgn(t.dayChange, C.fmtShort) + '</b><small>' + C.fmtPct(t.dayChangePct) + '</small></div></div>';
+        x += '<div class="grid3"><div><small>Cost basis</small><b>' + C.fmtShort(t.invested) + '</b></div><div><small>Gain / loss</small><b>' + sgn(t.pnl, C.fmtShort) + '</b><small>' + C.fmtPct(t.pnlPct) + '</small></div><div><small>' + dayWord() + '</small><b>' + sgn(t.dayChange, C.fmtShort) + '</b><small>' + C.fmtPct(t.dayChangePct) + '</small></div></div>';
         x += '<div class="grid3" style="margin-top:8px"><div><small>XIRR</small><b>' + (isFinite(xr.rate) ? C.fmtPct(xr.rate * 100) : 'n/a') + '</b><small>' + (isFinite(xr.rate) ? 'per year' : esc(xr.reason || '')) + '</small></div><div><small>Dividends 12 m</small><b>' + (dv ? C.fmtShort(dv.byMember[mid] || 0) : '—') + '</b><small>estimated</small></div><div><small>Unpriced</small><b>' + (t.unpriced || 0) + '</b><small>' + (t.unpriced ? 'counted at cost' : 'all priced') + '</small></div></div></div>';
         x += '<div class="card"><h3>Allocation by stock</h3><div class="donut-wrap"><canvas id="pDonut"></canvas>' + legend(stockAlloc(R.stocks, 8)) + '</div></div>';
         x += '<div class="card"><h3>Heatmap · today</h3><div class="treemap" id="pTmap"></div></div>';
@@ -1586,18 +2402,44 @@
     }).join('') + '</div>';
   }
 
+  function hasImportedPnl(h, key) { return h[key] !== undefined && h[key] !== null && h[key] !== '' && isFinite(+h[key]); }
   function rowHtml(r, mode) {
     var icon = CLASS_ICON[r.cls] || '💼';
-    var right;
-    if (mode === 'day') right = '<b>' + (r.m.hasPrice ? C.fmtINR(r.m.price) : '—') + '</b><span class="' + cls(r.dayChangePct) + '">' + C.fmtPct(r.dayChangePct) + '</span>';
-    else right = '<b>' + C.fmtINR(r.type === 'stock' && r.h.position === 'short' ? r.m.marketValue : r.value, 0) + '</b><span class="' + cls(r.pnl) + '">' + sgn(r.pnl, function (v) { return C.fmtINR(v, 0); }) + ' (' + C.fmtPct(r.pnlPct) + ')</span>';
+    var mkt = r.type === 'stock' || r.type === 'mf';
+    var money0 = function (v) { return C.fmtINR(v, 0); };
+    var pc = function (v) { return '<i class="pc">' + (Math.abs(v) >= 100 ? (v > 0 ? '+' : '') + Math.round(v) + '%' : C.fmtPct(v)) + '</i>'; };
+    var right, foot = '';
     var badge = r.type === 'stock' && r.h.position === 'short' ? ' <span class="badge short">SHORT</span>' : '';
     if (r.type === 'stock') badge += priceTag(r.m.priceSource);
-    var day = (r.type === 'stock' || r.type === 'mf') && r.m.hasPrice && r.m.priceSource !== 'file' && r.m.priceSource !== 'manual' && mode !== 'day' ? ' · <span class="' + cls(r.dayChange) + '">' + C.fmtPct(r.dayChangePct) + ' today</span>' : '';
-    var price = r.type === 'stock' && r.m.hasPrice ? ' · ' + C.fmtINR(r.m.price) + ' ' + srcTag(CACHE.quotes[C.yahooSymbol(r.h.symbol, r.h.exchange)]) : (r.type === 'mf' && r.m.hasPrice ? ' · NAV ' + C.fmtNum(r.m.price, 4) : '');
-    return '<div class="list-item" data-id="' + esc(r.id) + '"><div class="avatar" style="background:' + (CLASS_COLOR[r.cls] || '#999') + '22;font-size:18px">' + icon + '</div>' +
-      '<div class="grow"><div class="li-title">' + esc(r.name) + badge + '</div><div class="li-sub">' + esc(memberFilter ? '' : r.member + ' · ') + esc(r.sub) + (r.h.source && r.h.source !== 'Manual' ? ' · ' + esc(r.h.source) : '') + '</div>' + (price || day ? '<div class="li-sub">' + price.replace(/^ · /, '') + day + '</div>' : '') + '</div>' +
-      '<div class="li-right">' + right + '</div></div>';
+    var liveDay = mkt && r.m.hasPrice && r.m.priceSource !== 'file' && r.m.priceSource !== 'manual' && r.m.priceSource !== 'cost';
+    var price = r.type === 'stock' && r.m.hasPrice ? 'LTP ' + C.fmtINR(r.m.price) : (r.type === 'mf' && r.m.hasPrice ? 'NAV ' + C.fmtNum(r.m.price, 4) : '');
+    // 2.18.1: average cost per share / unit next to the price
+    var units = r.type === 'stock' ? +r.h.qty : (r.type === 'mf' ? +(r.h.units || r.h.qty) : 0);
+    var avg = r.type === 'stock' ? +r.h.avgPrice : (units > 0 && +r.invested > 0 ? +r.invested / units : 0);
+    var avgTxt = mkt && avg > 0 ? 'Avg ' + (r.type === 'mf' ? C.fmtNum(avg, 4) : C.fmtINR(avg)) : (mkt ? 'Avg —' : '');
+    var src = r.type === 'stock' && r.m.hasPrice ? srcTag(CACHE.quotes[C.yahooSymbol(r.h.symbol, r.h.exchange)]) : '';
+    if (mode === 'day') {
+      right = '<b>' + (r.m.hasPrice ? C.fmtINR(r.m.price) : '—') + '</b><span class="' + cls(r.dayChangePct) + '">' + C.fmtPct(r.dayChangePct) + '</span>';
+    } else if (mkt) {
+      // 2.18.1: three lines on the right: total value, today's change (middle), overall gain
+      var val = r.type === 'stock' && r.h.position === 'short' ? r.m.marketValue : r.value;
+      right = '<div class="metric-line"><small>Value</small><b>' + money0(val) + '</b></div>' +
+        '<div class="metric-line"><small>Today</small>' + (liveDay ? '<b class="' + cls(r.dayChange) + '">' + sgn(r.dayChange, money0) + ' ' + pc(r.dayChangePct) + '</b>' : '<b class="muted">—</b>') + '</div>' +
+        '<div class="metric-line"><small>Gain</small><b class="' + cls(r.pnl) + '">' + sgn(r.pnl, money0) + ' ' + pc(r.pnlPct) + '</b></div>';
+    } else {
+      right = '<b>' + money0(r.value) + '</b><span class="' + cls(r.pnl) + '">' + sgn(r.pnl, money0) + ' (' + C.fmtPct(r.pnlPct) + ')</span>';
+    }
+    // 2.18.1: unrealised and realised P&L together on one line under the row
+    var hasU = hasImportedPnl(r.h, 'statementUnrealisedPnl'), hasR = hasImportedPnl(r.h, 'realizedPnl');
+    if (mode !== 'day' && (hasU || hasR)) {
+      var u = hasU ? +r.h.statementUnrealisedPnl : r.pnl;
+      foot = '<div class="li-pnl"><span' + (hasU ? ' title="Unrealised P&amp;L as per the imported statement"' : '') + '><small>Unrealised</small> <b class="' + cls(u) + '">' + sgn(u, money0) + '</b></span>' +
+        '<span><small>Realised</small> <b class="' + (hasR ? cls(+r.h.realizedPnl) : 'muted') + '">' + (hasR ? sgn(+r.h.realizedPnl, money0) : '—') + '</b></span></div>';
+    }
+    return '<div class="list-item' + (r.type === 'mf' ? ' mf-holding-row' : '') + (mkt && mode !== 'day' ? ' hold3' : '') + '" data-id="' + esc(r.id) + '"><div class="avatar" style="background:' + (CLASS_COLOR[r.cls] || '#999') + '22;font-size:18px">' + icon + '</div>' +
+      '<div class="grow"><div class="li-title' + (r.type === 'mf' ? ' mf-holding-name' : '') + '">' + esc(r.name) + badge + '</div><div class="li-sub">' + esc(memberFilter ? '' : r.member + ' · ') + esc(r.sub) + (r.type === 'mf' ? (mfPlatformOf(r.h) ? ' · <span class="mf-plat">via ' + esc(mfPlatformOf(r.h)) + '</span>' : '') : (r.h.source && r.h.source !== 'Manual' ? ' · ' + esc(r.h.source) : '')) + '</div>' +
+      (price ? '<div class="li-sub li-price">' + price + '</div>' : '') + (r.type === 'mf' && mfStarBadge(r.h) ? '<div class="li-sub li-stars">' + mfStarBadge(r.h) + '</div>' : '') + (avgTxt && mode !== 'day' ? '<div class="li-sub li-avg">' + avgTxt + '</div>' : '') + (src ? '<div class="li-sub">' + src + '</div>' : '') + '</div>' +
+      '<div class="li-right' + (mkt && mode !== 'day' ? ' three-lines' : '') + '">' + right + '</div>' + foot + '</div>';
   }
 
   function bindCommon(el) {
@@ -1605,11 +2447,53 @@
     $$('[data-id]', el).forEach(function (n) { n.onclick = function () { openHolding(n.getAttribute('data-id')); }; });
     $$('[data-member]', el).forEach(function (n) { n.onclick = function () { setScope('folder', n.getAttribute('data-member')); }; });
     $$('[data-act="add"]', el).forEach(function (n) { n.onclick = chooseAddType; });
+    bindFdActs(el);
+    $$('[data-act="remset"]', el).forEach(function (n) { n.onclick = openReminderSettings; });
+    $$('[data-act="openreminders"]', el).forEach(function (n) { n.onclick = function () { setTab('reminders'); }; });
+    bindDpReminderActions(el);
     $$('[data-act="goimport"]', el).forEach(function (n) { n.onclick = function () { setTab('import'); }; });
+    $$('[data-empty-journey]', el).forEach(function (n) { n.onclick = function () { startEmptyJourney(n.getAttribute('data-empty-journey')); }; });
+  }
+
+  var EMPTY_JOURNEYS = [
+    ['setup', '👥', 'Set up people & accounts', 'Create a family profile and at least one broker, fund or FD account.'],
+    ['add', '➕', 'Add holdings manually', 'Enter a stock, mutual fund, fixed deposit or other investment.'],
+    ['import', '📥', 'Import a statement', 'Load a broker export, CAS, FD receipt, PDF, spreadsheet or CSV.'],
+    ['mf', '🧺', 'Add a mutual fund & folio', 'Choose a scheme and enter units, invested amount and folio number.'],
+    ['fd', '🏦', 'Add or scan a fixed deposit', 'Enter FD details or scan a receipt to calculate today’s value.'],
+    ['search', '🔎', 'Search everything', 'Find screens and reports now; holdings appear here after you add them.'],
+    ['downloads', '📄', 'Download PDFs', 'Open family profiles, statements and reports for PDF or ZIP export.'],
+    ['backup', '🔐', 'Back up or restore', 'Create an encrypted backup or restore a file from another device.'],
+    ['sync', '☁️', 'Set up Google Drive sync', 'Optionally sync an encrypted copy through your own Google Drive.']
+  ];
+  function startEmptySetup(after) {
+    function addFolder(pid) { memberForm(null, function () { if (after) after(); else setTab('family'); }, pid); }
+    if (S.members.length) { if (after) after(); else setTab('family'); return; }
+    if (S.persons.length) {
+      return picker('Choose a person for the first account', S.persons.map(function (p) { return { label: p.name, sub: p.entity || 'Individual', value: p.id }; }), addFolder);
+    }
+    addProfileForm(function (p) {
+      if (personFolders(p.id).length) { if (after) after(); else setTab('family'); }
+      else addFolder(p.id);
+    });
+  }
+  function startEmptyJourney(id) {
+    if (id === 'setup') return startEmptySetup();
+    if (id === 'add') return S.members.length ? chooseAddType() : startEmptySetup(chooseAddType);
+    if (id === 'import') return setTab('import');
+    if (id === 'mf' || id === 'fd') {
+      var type = id;
+      return S.members.length ? openForm(type, null) : startEmptySetup(function () { openForm(type, null); });
+    }
+    if (id === 'search') return openGlobalSearch();
+    if (id === 'downloads') return setTab('downloads');
+    if (id === 'backup') return openBackup();
+    if (id === 'sync') return openAccount();
   }
 
   // ---------------- holdings ----------------
-  var SORTS = [['value', 'Value'], ['name', 'Name'], ['pnl', 'P&L'], ['pnlPct', 'P&L %'], ['day', 'Day change'], ['dayPct', 'Day change %'], ['invested', 'Invested'], ['member', 'Member'], ['type', 'Asset type']];
+  var SORTS = [['value', 'Value'], ['name', 'Name'], ['pnl', 'P&L'], ['pnlPct', 'P&L %'], ['day', 'Day change'], ['dayPct', 'Day change %'], ['invested', 'Invested'], ['member', 'Member'], ['type', 'Asset type'], ['broker', 'Broker / platform']];
+  function brokerKeyOf(r) { return r.type === 'mf' ? (mfPlatformOf(r.h) || '~Broker not set') : (r.h.source && r.h.source !== 'Manual' ? brokerShort(r.h.source) : ((member(r.memberId) || {}).broker ? brokerShort(member(r.memberId).broker) : '~No broker')); }
   var holdLimit = 150;
   // Unlisted / delisted / suspended / zero-value holdings get their own section.
   var DEAD_LABEL = { unlisted: 'Unlisted', delisted: 'Delisted', suspended: 'Suspended', zero: 'Zero value', auto: 'No market price' };
@@ -1650,6 +2534,9 @@
     var rows = C.filterRows(t.rows, holdFilter.cls === 'dead' ? Object.assign({}, holdFilter, { cls: 'all' }) : holdFilter);
     if (lock === 'stock' && holdFilter.cap && holdFilter.cap !== 'all') rows = rows.filter(function (r) { return capOfH(r.h) === holdFilter.cap; });
     rows = C.sortRows(rows, S.settings.sort, S.settings.sortDir);
+    var mfAll = lock === 'mf' ? rows.slice() : null;
+    if (lock === 'mf' && holdFilter.plat) rows = rows.filter(function (r) { return (mfPlatformOf(r.h) || '__none') === holdFilter.plat; });
+    if (S.settings.sort === 'broker') { var bdir = S.settings.sortDir === 'desc' ? -1 : 1; rows = rows.slice().sort(function (a, b) { return bdir * brokerKeyOf(a).localeCompare(brokerKeyOf(b)) || b.value - a.value; }); }
     var deadRows = rows.filter(function (r) { return deadKind(r); });
     if (holdFilter.cls === 'dead') { rows = deadRows; }
     else rows = rows.filter(function (r) { return !deadKind(r); });
@@ -1657,37 +2544,31 @@
     rows.forEach(function (r) { inv += r.invested; val += r.value; pnl += r.pnl; day += r.dayChange; });
     var h = (opts.top || '') + '<div class="toolbar"><input class="search" id="hq" placeholder="Search ' + (lock === 'stock' ? 'stocks' : (lock === 'mf' ? 'mutual funds' : 'holdings')) + '" value="' + esc(holdFilter.q) + '">';
     h += '<button class="btn ghost sm" id="sortBtn">⇅ ' + esc((SORTS.filter(function (s) { return s[0] === S.settings.sort; })[0] || SORTS[0])[1]) + (S.settings.sortDir === 'asc' ? ' ↑' : ' ↓') + '</button></div>';
-    holdView = S.settings.holdView === 'combined' ? 'combined' : 'list';
+    holdView = S.settings.holdView === 'combined' ? 'combined' : (S.settings.holdView === 'folders' ? 'folders' : 'list');
     var comb = holdView === 'combined';
-    h += '<div class="seg hv-seg"><button type="button" data-hv="list" class="' + (comb ? '' : 'on') + '">☰ List</button><button type="button" data-hv="combined" class="' + (comb ? 'on' : '') + '">⧉ Combined by stock</button></div>';
-    var chips = comb ? [['all', 'All'], ['stock', 'Stocks'], ['mf', 'Mutual funds']] : [['all', 'All'], ['stock', 'Stocks'], ['mf', 'Mutual funds'], ['fd', 'FDs'], ['others', 'Others'], ['dead', '🗃 Unlisted/zero']];
+    var foldersOn = holdView === 'folders';
+    h += '<div class="seg hv-seg"><button type="button" data-hv="list" class="' + (holdView === 'list' ? 'on' : '') + '">☰ List</button><button type="button" data-hv="folders" class="' + (foldersOn ? 'on' : '') + '">📁 Folders</button><button type="button" data-hv="combined" class="' + (comb ? 'on' : '') + '">⧉ Combined</button></div>';
+    var chips = comb ? [['all', 'All'], ['stock', 'Stocks'], ['mf', 'Mutual funds']] : [['all', 'All'], ['stock', 'Stocks'], ['mf', 'Mutual funds'], ['fd', 'FDs']].concat(['sgb', 'bond'].filter(function (k) { return debtShown(k); }).map(function (k) { return [k, k === 'sgb' ? 'SGBs' : 'Bonds']; })).concat([['others', 'Others'], ['dead', '🗃 Unlisted/zero']]);
     if (comb && holdFilter.cls !== 'all' && holdFilter.cls !== 'stock' && holdFilter.cls !== 'mf') holdFilter.cls = 'all';
     if (lock === 'stock') chips = [['all', 'All caps']].concat(['large', 'mid', 'small', 'micro', 'etf', 'none'].map(function (k) { return [k, C.CAP_LABEL[k].replace(' / index fund', '')]; }));
     else if (lock) chips = [];
+    if (lock === 'mf' && mfAll) {
+      var pg = platformGroups(mfAll);
+      if (holdFilter.plat && !pg.some(function (g) { return g.key === holdFilter.plat; })) holdFilter.plat = '';
+      if (pg.length) h += '<div class="chips mf-plat-chips" aria-label="Broker / platform"><button class="chip' + (!holdFilter.plat ? ' on' : '') + '" data-mfplat="">All brokers</button>' + pg.map(function (g) { return '<button class="chip' + (holdFilter.plat === g.key ? ' on' : '') + '" data-mfplat="' + esc(g.key) + '">' + esc(g.label) + ' <small>' + g.n + '</small></button>'; }).join('') + '</div>';
+    }
     h += '<div class="chips">' + chips.map(function (c) { return lock === 'stock' ? '<button class="chip' + ((holdFilter.cap || 'all') === c[0] ? ' on' : '') + '" data-cap="' + c[0] + '">' + c[1] + '</button>' : '<button class="chip' + (holdFilter.cls === c[0] ? ' on' : '') + '" data-cls="' + c[0] + '">' + c[1] + '</button>'; }).join('');
     if (lock !== 'mf') h += '<button class="chip' + (holdFilter.position === 'short' ? ' on' : '') + '" data-pos="short">Short only</button>';
     h += '<button class="chip' + (holdFilter.pnl === 'gain' ? ' on' : '') + '" data-pnl="gain">Gainers</button>';
     h += '<button class="chip' + (holdFilter.pnl === 'loss' ? ' on' : '') + '" data-pnl="loss">Losers</button></div>';
     if (comb) h += renderCombined(t);
-    else h += '<div class="sum-strip"><div><span class="muted">Value</span><b>' + C.fmtShort(val) + '</b></div><div><span class="muted">Invested</span><b>' + C.fmtShort(inv) + '</b></div><div><span class="muted">P&amp;L</span><b class="' + cls(pnl) + '">' + sgn(pnl, C.fmtShort) + '</b></div><div><span class="muted">Today</span><b class="' + cls(day) + '">' + sgn(day, C.fmtShort) + '</b></div></div>';
+    else h += '<div class="sum-strip"><div><span class="muted">Value</span><b>' + C.fmtShort(val) + '</b></div><div><span class="muted">Invested</span><b>' + C.fmtShort(inv) + '</b></div><div><span class="muted">P&amp;L</span><b class="' + cls(pnl) + '">' + sgn(pnl, C.fmtShort) + '</b></div><div><span class="muted">' + dayWord() + '</span><b class="' + cls(day) + '">' + sgn(day, C.fmtShort) + '</b></div></div>';
     if (comb) { }
     else if (!rows.length) h += '<div class="card empty"><div class="em">📭</div>' + (S.holdings.length ? 'No holdings match these filters.' : 'No holdings yet. Tap + to add one, or use Import.') + '</div>';
+    else if (foldersOn || S.settings.sort === 'member') h += foldTreeHtml(rows);
     else {
       if (isWide()) {
-        h += '<div class="card wide">' + tableHtml('hold', [
-          { k: 'name', label: 'Holding', v: function (r) { return r.name.toLowerCase(); }, td: function (r) { return '<td class="nm"><b>' + esc(r.type === 'stock' ? C.stockLabel(r.h) : r.name) + '</b>' + (r.type === 'stock' && r.h.position === 'short' ? ' <span class="badge short">SHORT</span>' : '') + (r.type === 'stock' ? priceTag(r.m.priceSource) : '') + '<small>' + esc(r.type === 'stock' ? r.name : (C.CLASS_LABEL[r.cls] || '')) + '</small></td>'; } },
-          { k: 'cap', label: 'Cap', v: function (r) { return r.type === 'stock' ? C.CAP_ORDER.indexOf(capOfH(r.h)) : 99; }, td: function (r) { return '<td>' + (r.type === 'stock' ? capBadge(r.h) : '<span class="muted">—</span>') + '</td>'; } },
-          { k: 'member', label: 'Folder', v: function (r) { return r.member; }, td: function (r) { return '<td class="pf">' + memberDot(r.memberId) + esc(r.member) + (r.h.source && r.h.source !== 'Manual' ? '<small>' + esc(r.h.source) + '</small>' : '') + '</td>'; } },
-          { k: 'qty', label: 'Qty', num: 1, v: function (r) { return +(r.h.qty || r.h.units) || 0; }, td: function (r) { return '<td class="num">' + C.fmtNum(r.h.qty || r.h.units, 3) + '</td>'; } },
-          { k: 'avg', label: 'Avg cost', num: 1, v: function (r) { return +r.h.avgPrice || NaN; }, td: function (r) { return '<td class="num">' + (r.h.avgPrice ? C.fmtNum(r.h.avgPrice) : '—') + '</td>'; } },
-          { k: 'ltp', label: 'LTP', num: 1, v: function (r) { return r.m.price; }, td: function (r) { return '<td class="num">' + (r.m.hasPrice ? C.fmtNum(r.m.price) : '—') + (r.type === 'stock' ? '<small>' + srcTag(CACHE.quotes[C.yahooSymbol(r.h.symbol, r.h.exchange)]) + '</small>' : '') + '</td>'; } },
-          { k: 'dayPct', label: 'Today', num: 1, v: function (r) { return r.m.hasPrice ? r.dayChangePct : NaN; }, td: function (r) { return fmtPctCell(r.m.hasPrice ? r.dayChangePct : NaN, 5); } },
-          { k: 'day', label: 'Day P&amp;L', num: 1, v: function (r) { return r.dayChange; }, td: function (r) { return '<td class="num ' + cls(r.dayChange) + '">' + moneyS(r.dayChange) + '</td>'; } },
-          { k: 'invested', label: 'Invested', num: 1, v: function (r) { return r.invested; }, td: function (r) { return '<td class="num">' + money(r.type === 'stock' ? r.m.exposure : r.invested) + '</td>'; } },
-          { k: 'value', label: 'Value', num: 1, v: function (r) { return r.value; }, td: function (r) { return '<td class="num"><b>' + money(r.type === 'stock' && r.h.position === 'short' ? r.m.marketValue : r.value) + '</b></td>'; } },
-          { k: 'pnl', label: 'P&amp;L', num: 1, v: function (r) { return r.pnl; }, td: function (r) { return '<td class="num ' + cls(r.pnl) + '">' + moneyS(r.pnl) + '</td>'; } },
-          { k: 'pnlPct', label: 'P&amp;L %', num: 1, v: function (r) { return r.pnlPct; }, td: function (r) { return fmtPctCell(r.pnlPct, 60); } }
-        ], rows, { sort: 'value', rowAttr: function (r) { return ' data-id="' + esc(r.id) + '"'; } }) + '</div>';
+        h += '<div class="card wide">' + tableHtml('hold', holdCols(), rows, { sort: 'value', rowAttr: function (r) { return ' data-id="' + esc(r.id) + '"'; } }) + '</div>';
         h += '<p class="hint">Click a column to sort. Short positions add only their unrealised P&amp;L to net worth; the amount shown is market exposure.</p>';
       } else {
       h += '<div class="card" style="padding:4px 14px">';
@@ -1695,6 +2576,7 @@
       var shownRows = rows.slice(0, holdLimit);
       shownRows.forEach(function (r) {
         if (S.settings.sort === 'member' && r.member !== lastGroup) { lastGroup = r.member; h += '<div class="section-title" style="margin:12px 0 0">' + esc(r.member) + '</div>'; }
+        if (S.settings.sort === 'broker' && brokerKeyOf(r) !== lastGroup) { lastGroup = brokerKeyOf(r); h += '<div class="section-title" style="margin:12px 0 0">' + esc(lastGroup.replace(/^~/, '')) + '</div>'; }
         if (S.settings.sort === 'type' && r.cls !== lastGroup) { lastGroup = r.cls; h += '<div class="section-title" style="margin:12px 0 0">' + esc(C.CLASS_LABEL[r.cls] || r.cls) + '</div>'; }
         h += rowHtml(r);
       });
@@ -1707,6 +2589,7 @@
     el.innerHTML = h;
     bindTables(el, function () { again(); });
     bindCommon(el);
+    bindFoldTree(el);
     var dh = $('#deadHead', el); if (dh) dh.onclick = function () { S.settings.deadOpen = S.settings.deadOpen === 0 ? 1 : 0; save(); again(); };
     var mb = $('#moreRows', el); if (mb) mb.onclick = function () { holdLimit += 150; again(); };
     $$('[data-hid]', el).forEach(function (n) { n.onclick = function () { openStockSheet(n.getAttribute('data-hid')); }; });
@@ -1715,6 +2598,7 @@
     q.oninput = function () { holdFilter.q = q.value; var pos = q.selectionStart; again(); var nq = $('#hq', el); nq.focus(); try { nq.setSelectionRange(pos, pos); } catch (e) { } };
     $$('[data-cls]', el).forEach(function (b) { b.onclick = function () { holdFilter.cls = b.getAttribute('data-cls'); holdFilter.position = ''; again(); }; });
     $$('[data-cap]', el).forEach(function (b) { b.onclick = function () { holdFilter.cap = b.getAttribute('data-cap'); again(); }; });
+    $$('[data-mfplat]', el).forEach(function (b) { b.onclick = function () { holdFilter.plat = b.getAttribute('data-mfplat'); again(); }; });
     $$('[data-pnl]', el).forEach(function (b) { b.onclick = function () { var v = b.getAttribute('data-pnl'); holdFilter.pnl = holdFilter.pnl === v ? '' : v; again(); }; });
     $$('[data-pos]', el).forEach(function (b) { b.onclick = function () { holdFilter.position = holdFilter.position ? '' : 'short'; if (holdFilter.position && !lock) holdFilter.cls = 'all'; again(); }; });
     $('#sortBtn', el).onclick = function () {
@@ -1730,6 +2614,84 @@
     if (opts.after) opts.after();
   }
 
+  // 2.19.5: holdings table columns (desktop list and each folder in the Folders view)
+  function holdCols() {
+    return [
+      { k: 'name', label: 'Holding', v: function (r) { return r.name.toLowerCase(); }, td: function (r) { return '<td class="nm"><b>' + esc(r.type === 'stock' ? C.stockLabel(r.h) : r.name) + '</b>' + (r.type === 'stock' && r.h.position === 'short' ? ' <span class="badge short">SHORT</span>' : '') + (r.type === 'stock' ? priceTag(r.m.priceSource) : '') + '<small>' + esc(r.type === 'stock' ? r.name : (C.CLASS_LABEL[r.cls] || '')) + '</small></td>'; } },
+      { k: 'cap', label: 'Cap', v: function (r) { return r.type === 'stock' ? C.CAP_ORDER.indexOf(capOfH(r.h)) : 99; }, td: function (r) { return '<td>' + (r.type === 'stock' ? capBadge(r.h) : '<span class="muted">—</span>') + '</td>'; } },
+      { k: 'member', label: 'Folder', v: function (r) { return r.member; }, td: function (r) { var src = r.type === 'mf' ? (mfPlatformOf(r.h) ? 'via ' + mfPlatformOf(r.h) : '') : (r.h.source && r.h.source !== 'Manual' ? r.h.source : ''); return '<td class="pf">' + memberDot(r.memberId) + esc(r.member) + (src ? '<small>' + esc(src) + '</small>' : '') + '</td>'; } },
+      { k: 'qty', label: 'Qty', num: 1, v: function (r) { return +(r.h.qty || r.h.units) || 0; }, td: function (r) { return '<td class="num">' + C.fmtNum(r.h.qty || r.h.units, 3) + '</td>'; } },
+      { k: 'avg', label: 'Avg cost', num: 1, v: function (r) { return +r.h.avgPrice || NaN; }, td: function (r) { return '<td class="num">' + (r.h.avgPrice ? C.fmtNum(r.h.avgPrice) : '—') + '</td>'; } },
+      { k: 'ltp', label: 'LTP', num: 1, v: function (r) { return r.m.price; }, td: function (r) { return '<td class="num">' + (r.m.hasPrice ? C.fmtNum(r.m.price) : '—') + (r.type === 'stock' ? '<small>' + srcTag(CACHE.quotes[C.yahooSymbol(r.h.symbol, r.h.exchange)]) + '</small>' : '') + '</td>'; } },
+      { k: 'dayPct', label: 'Today', num: 1, v: function (r) { return r.m.hasPrice && r.m.dayKnown !== false ? r.dayChangePct : NaN; }, td: function (r) { return fmtPctCell(r.m.hasPrice && r.m.dayKnown !== false ? r.dayChangePct : NaN, 5); } },
+      { k: 'day', label: 'Day P&amp;L', num: 1, v: function (r) { return r.dayChange; }, td: function (r) { return '<td class="num ' + cls(r.dayChange) + '">' + moneyS(r.dayChange) + '</td>'; } },
+      { k: 'invested', label: 'Invested', num: 1, v: function (r) { return r.invested; }, td: function (r) { return '<td class="num">' + money(r.type === 'stock' ? r.m.exposure : r.invested) + '</td>'; } },
+      { k: 'value', label: 'Value', num: 1, v: function (r) { return r.value; }, td: function (r) { return '<td class="num"><b>' + money(r.type === 'stock' && r.h.position === 'short' ? r.m.marketValue : r.value) + '</b></td>'; } },
+      { k: 'pnl', label: 'P&amp;L', num: 1, v: function (r) { return r.pnl; }, td: function (r) { return '<td class="num ' + cls(r.pnl) + '">' + moneyS(r.pnl) + '</td>'; } },
+      { k: 'realized', label: 'Realised P&amp;L', num: 1, v: function (r) { return hasImportedPnl(r.h, 'realizedPnl') ? +r.h.realizedPnl : NaN; }, td: function (r) { return '<td class="num ' + (hasImportedPnl(r.h, 'realizedPnl') ? cls(+r.h.realizedPnl) : '') + '">' + (hasImportedPnl(r.h, 'realizedPnl') ? moneyS(+r.h.realizedPnl) : '—') + '</td>'; } },
+      { k: 'pnlPct', label: 'P&amp;L %', num: 1, v: function (r) { return r.pnlPct; }, td: function (r) { return fmtPctCell(r.pnlPct, 60); } }
+    ];
+  }
+  // 2.19.5: Folders view (and sort by Folder): main name › sub-folder groups, collapsed by default, each with totals.
+  // Open groups are remembered in S.settings.foldOpen (js/foldtree.js); toggling only flips the DOM (no re-render).
+  function foldInfo(mid) {
+    var m = member(mid), p = m ? person(m.personId) : null;
+    return { personId: p ? p.id : '', personName: p ? p.name : '', folderName: m ? folderLabel(m, p) : 'No folder' };
+  }
+  function foldTotsHtml(t) {
+    return '<span class="fold-tot"><b data-amt>' + C.fmtShort(t.value) + '</b><small class="' + cls(t.pnl) + '" data-amt>' + sgn(t.pnl, C.fmtShort) + ' (' + C.fmtPct(t.pnlPct) + ')</small><small class="' + cls(t.day) + '" data-amt>' + sgn(t.day, C.fmtShort) + ' ' + dayWord(true) + '</small></span>';
+  }
+  function foldTreeHtml(rows) {
+    var tree = FoldTree.build(rows, foldInfo), map = S.settings.foldOpen || {}, all = FoldTree.keys(tree), wide = isWide(), allOn = FoldTree.allOpen(map, all);
+    var nF = tree.reduce(function (n, p) { return n + p.folders.length; }, 0);
+    var x = '<div class="fold-bar"><span class="muted small">' + tree.length + (tree.length === 1 ? ' name' : ' names') + ' · ' + nF + (nF === 1 ? ' folder' : ' folders') + ' · ' + rows.length + ' holdings</span>' +
+      '<button type="button" class="btn ghost sm" id="foldAll" data-open="' + (allOn ? '1' : '0') + '">' + (allOn ? '⊟ Collapse all' : '⊞ Expand all') + '</button></div>';
+    x += '<div class="fold-tree">';
+    tree.forEach(function (p, pi) {
+      var po = FoldTree.isOpen(map, p.key), pp = p.id !== '__none' ? person(p.id) : null;
+      x += '<section class="card fold fold-p' + (po ? ' open' : '') + '"><button type="button" class="fold-h" data-fold="' + esc(p.key) + '" aria-expanded="' + po + '" aria-controls="fd_p' + pi + '"><span class="fold-chev" aria-hidden="true">›</span><i class="dot" style="background:' + esc((pp && pp.color) || '#999') + '"></i><span class="fold-nm"><b>' + esc(p.name) + '</b><small>' + p.folders.length + (p.folders.length === 1 ? ' folder' : ' folders') + ' · ' + p.tot.n + (p.tot.n === 1 ? ' holding' : ' holdings') + '</small></span>' + foldTotsHtml(p.tot) + '</button>';
+      x += '<div class="fold-b" id="fd_p' + pi + '"' + (po ? '' : ' hidden') + '>';
+      p.folders.forEach(function (f, fi) {
+        var fo = FoldTree.isOpen(map, f.key), m = member(f.id);
+        x += '<div class="fold fold-f' + (fo ? ' open' : '') + '"><button type="button" class="fold-h" data-fold="' + esc(f.key) + '" aria-expanded="' + fo + '" aria-controls="fd_f' + pi + '_' + fi + '"><span class="fold-chev" aria-hidden="true">›</span><i class="dot" style="background:' + esc((m && m.color) || '#999') + '"></i><span class="fold-nm"><b>' + esc(f.name) + '</b><small>' + (m && (m.broker || kindLabel(m.kind)) && (m.broker || kindLabel(m.kind)) !== f.name ? esc(m.broker || kindLabel(m.kind)) + ' · ' : '') + f.tot.n + (f.tot.n === 1 ? ' holding' : ' holdings') + '</small></span>' + foldTotsHtml(f.tot) + '</button>';
+        x += '<div class="fold-b fold-rows" id="fd_f' + pi + '_' + fi + '"' + (fo ? '' : ' hidden') + '>';
+        if (wide) x += tableHtml('hold', holdCols(), f.rows, { sort: 'value', rowAttr: function (r) { return ' data-id="' + esc(r.id) + '"'; } }).replace(/^<div class="tbl-sort">[\s\S]*?<\/div>/, '');
+        else x += f.rows.map(function (r) { return rowHtml(r); }).join('');
+        x += '</div></div>';
+      });
+      x += '</div></section>';
+    });
+    x += '</div><p class="hint">Tap a name or folder (›) to open or close it, or use Expand all / Collapse all. Each one stays the way you left it.' + (wide ? ' Click a column title to sort inside the folders.' : '') + '</p>';
+    return x;
+  }
+  function bindFoldTree(el) {
+    if (!$('.fold-tree', el)) return;
+    var keysNow = function () { return $$('[data-fold]', el).map(function (n) { return n.getAttribute('data-fold'); }); };
+    var setBtn = function () {
+      var b = $('#foldAll', el); if (!b) return;
+      var on = FoldTree.allOpen(S.settings.foldOpen, keysNow());
+      b.setAttribute('data-open', on ? '1' : '0'); b.textContent = on ? '⊟ Collapse all' : '⊞ Expand all';
+    };
+    var apply = function (n, open) {
+      n.setAttribute('aria-expanded', open ? 'true' : 'false');
+      var body = document.getElementById(n.getAttribute('aria-controls'));
+      if (n.parentNode) n.parentNode.classList.toggle('open', open);
+      if (body) { if (open) body.removeAttribute('hidden'); else body.setAttribute('hidden', ''); }
+    };
+    $$('[data-fold]', el).forEach(function (n) {
+      n.onclick = function () {
+        var k = n.getAttribute('data-fold'), open = !FoldTree.isOpen(S.settings.foldOpen, k);
+        S.settings.foldOpen = FoldTree.setOpen(S.settings.foldOpen, k, open); save();
+        apply(n, open); setBtn();
+      };
+    });
+    var all = $('#foldAll', el);
+    if (all) all.onclick = function () {
+      var open = all.getAttribute('data-open') !== '1';
+      S.settings.foldOpen = FoldTree.setAll(S.settings.foldOpen, keysNow(), open); save();
+      $$('[data-fold]', el).forEach(function (n) { apply(n, open); }); setBtn();
+    };
+  }
   // ---------------- modal picker (bottom sheet on phones, dialog on desktop) ----------------
   function syncBodyLock() { document.body.classList.toggle('has-sheet', sheetStack.length > 0); }
   function picker(title, options, cb) {
@@ -1750,6 +2712,8 @@
   // opts.size: 'form' (narrow dialog) | 'wide' (detail panel, default)
   function openSheet(title, buildFn, actionsHtml, opts) {
     opts = opts || {};
+    // 2.16.4: close the keyboard / autofill bar left open by the previous sheet's text box (it covered the Apply button)
+    try { var ae = document.activeElement; if (ae && ae !== document.body && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)) ae.blur(); } catch (e) { }
     var wrap = document.createElement('div'); wrap.className = 'sheet-wrap sz-' + (opts.size || 'wide');
     wrap.innerHTML = '<div class="sheet" role="dialog" aria-modal="true" aria-label="' + esc(title) + '"><div class="sheet-grab"></div><div class="sheet-head"><div class="t">' + esc(title) + '</div>' + (actionsHtml || '') + '<button class="back-btn" type="button" aria-label="Close">✕</button></div><div class="sheet-body"></div></div>';
     $('#sheets').appendChild(wrap);
@@ -1769,21 +2733,31 @@
     buildFn(entry.body, entry);
     return entry;
   }
+  // 2.16.4: keep sheet buttons above the on-screen keyboard and its suggestion bar
+  (function () {
+    var vv = window.visualViewport; if (!vv) return;
+    function upd() { var kb = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop)); document.documentElement.style.setProperty('--kb', (kb > 40 ? kb : 0) + 'px'); }
+    vv.addEventListener('resize', upd); vv.addEventListener('scroll', upd); upd();
+  })();
+  // 2.17.2: a text box that keeps focus after its sheet closes leaves Samsung's autofill bar (saved names such as
+  // "IFA Planet") over the bottom menu; drop that focus when a sheet closes or when you tap outside any text box
+  function dropFocus() { try { var ae = document.activeElement; if (ae && ae !== document.body && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)) ae.blur(); } catch (e) { } }
+  document.addEventListener('touchstart', function (e) { var t = e.target; if (t && t.closest && !t.closest('input,textarea,select,label,[contenteditable]')) dropFocus(); }, { passive: true, capture: true });
+  document.addEventListener('visibilitychange', function () { if (document.hidden) dropFocus(); });
   function closeEntry(entry) {
     var i = sheetStack.indexOf(entry); if (i < 0) return;
+    dropFocus();
     sheetStack.splice(i, 1); entry.close(); syncBodyLock(); if (entry.onClose) entry.onClose();
   }
   function closeTop() {
     var e = sheetStack.pop();
+    dropFocus();
     if (e) { e.close(); syncBodyLock(); if (e.onClose) e.onClose(); return true; }
     return false;
   }
   // Called by native back button. Return true when handled.
-  // Back button (v2.4.0, enforced): back closes popups / the menu, leaves a person or folder view, returns to the
-  // previous screen, and on the Home dashboard ALWAYS asks "Exit Dugar Portfolio?" with Yes / No.
-  // The older 2.1–2.3 choices (exit from Home without asking, press twice, always exit) are retired: every saved
-  // backMode is treated as 'ask'. The same dialog is used by Menu › Exit app.
-  function backMode() { return 'ask'; }
+  // Back closes popups and returns through screens; from Home it asks before exiting.
+  function backMode() { return 'none'; }
   var exitAsking = false, nativeExitUntil = 0;
   // Clear two-button Yes / No dialog. Tapping outside or pressing back = No.
   function yesNo(title, msg, yesLabel, noLabel, cb) {
@@ -1804,32 +2778,31 @@
     var no = $('[data-yn="0"]', bg); if (no) try { no.focus(); } catch (e) { }
   }
   function askExit() {
-    if (exitAsking) return; exitAsking = true;
-    yesNo('Exit Dugar Portfolio?', '', 'Yes, exit', 'No, stay', function (yes) {
-      exitAsking = false;
-      if (yes) doExit(); else syncBackGuardSoon();
+    yesNo('Exit app?', 'Do you want to exit Dugar MarketView?', 'Exit', 'Stay', function (yes) {
+      if (yes) doExit();
+      else syncBackGuard();
     });
   }
   function doExit() {
     if (NATIVE_BACK) {
       if (Bridge.exitApp) { Bridge.exitApp(); return; }
-      nativeExitUntil = Date.now() + 3000; toast('Press back once more to close'); return;
+      nativeExitUntil = Date.now() + 3000; return;
     }
-    // web / installed PWA: drop our guard entries, then step out of the app's history (closes a standalone PWA)
+    // web / installed PWA: drop guard entries, then leave directly.
+    flushUi();
     exitArmedUntil = Date.now() + 4000; allowUnload = true;
     var depth = backGuard ? Math.max(1, guardDepth) : 0;
     backGuard = false; guardDepth = 0;
     try { if (depth) { ignorePop++; history.go(-depth); } } catch (e) { }
-    setTimeout(function () { try { history.back(); } catch (e) { } try { window.close(); } catch (e) { } }, 80);
-    // a normal browser tab cannot be closed by a page: if we are still here, show a closed screen instead of
-    // leaving the user on a live app (tap to open it again)
     setTimeout(function () {
-      if (document.hidden) return;
-      var o = document.createElement('div'); o.className = 'exit-screen';
-      o.innerHTML = '<div><img src="icons/icon-192.png" alt="" width="72" height="72"><h2>Dugar Portfolio closed</h2><p>Dugar Family Portfolio · you can close this tab or window now.</p><button type="button" class="btn">Open again</button></div>';
-      document.body.appendChild(o);
-      $('button', o).onclick = function () { o.remove(); allowUnload = false; exitArmedUntil = 0; syncBackGuard(); };
-    }, 700);
+      try { history.back(); } catch (e) { }
+      try { window.close(); } catch (e) { }
+      setTimeout(function () {
+        if (!document.hidden) {
+          try { location.replace('about:blank'); } catch (e) { }
+        }
+      }, 350);
+    }, 80);
   }
   function atHomeScreen() {
     return !sheetStack.length && !document.body.classList.contains('drawer-open') && !(isScoped() && (tab === 'dashboard' || tab === 'holdings' || tab === 'stocks' || tab === 'mfs' || tab === 'fds' || tab === 'reports' || tab === 'analysis')) && tab === 'dashboard';
@@ -1838,6 +2811,7 @@
   function canGoBack() { return true; }
   window.__onBack = function () {
     if (appLocked) return true; // the lock screen cannot be dismissed with back
+    if ($('#overflowMenu') && !$('#overflowMenu').hidden) { closeOverflowMenu(true); return true; }
     if (document.body.classList.contains('fab-open')) { fabOpen(false); return true; }
     if (sheetStack.length) { closeTop(); return true; }
     if (document.body.classList.contains('drawer-open')) { closeDrawer(); return true; }
@@ -1846,7 +2820,7 @@
       var prev = tabHist.pop(); while (prev && prev === tab) prev = tabHist.pop();
       setTab(prev || 'dashboard', true); return true;
     }
-    if (NATIVE_BACK && Date.now() < nativeExitUntil) return false; // user already said Yes
+    if (NATIVE_BACK && Date.now() < nativeExitUntil) return false;
     askExit(); return true;
   };
   // Web / installed PWA: the phone's back button walks browser history. Keep exactly one "guard" entry
@@ -1872,7 +2846,7 @@
     window.addEventListener('popstate', function () {
       if (ignorePop) { ignorePop--; return; }
       guardDepth = Math.max(0, guardDepth - 1); backGuard = guardDepth > 0; if (!backGuard) guardActivated = false;
-      if (Date.now() < exitArmedUntil) return; // leaving after "Yes, exit"
+      if (Date.now() < exitArmedUntil) return; // leaving after confirmed exit
       if (appLocked) { setTimeout(syncBackGuard, 80); return; }
       if (atHomeScreen()) { askExit(); setTimeout(syncBackGuard, 80); return; }
       window.__onBack(); syncBackGuard();
@@ -1888,12 +2862,6 @@
     // touchend / click / keydown carry a user activation (pointerdown on touch screens does not)
     ['pointerdown', 'touchstart', 'touchend', 'pointerup', 'click', 'keydown'].forEach(function (ev) {
       document.addEventListener(ev, function () { if (!backGuard || !guardActivated) syncBackGuard(true); }, { capture: true, passive: true });
-    });
-    // installed app window on a computer: closing the window asks the browser's own "Leave?" question
-    window.addEventListener('beforeunload', function (e) {
-      var standalone = window.matchMedia && window.matchMedia('(display-mode: standalone)').matches;
-      if (!standalone || allowUnload || NATIVE_BACK) return;
-      e.preventDefault(); e.returnValue = ''; return '';
     });
     syncBackGuard();
   }
@@ -1931,6 +2899,7 @@
         var nk = nameKey(h.name); if (nk.length >= 3) link(node, 'SN:' + nk);
       } else if (h.type === 'mf') {
         if (h.schemeCode) link(node, 'M:' + h.schemeCode);
+        if (h.msId) link(node, 'MS:' + h.msId);
         if (h.isin) link(node, 'MI:' + String(h.isin).toUpperCase());
         if (!h.schemeCode && !h.isin && nameKey(h.name)) link(node, 'MN:' + nameKey(h.name));
       }
@@ -1970,7 +2939,7 @@
       g.ys = g.type === 'stock' ? C.yahooSymbol(rep.h.symbol, rep.h.exchange) : '';
       g.quote = g.type === 'stock' ? CACHE.quotes[g.ys] : CACHE.navs[rep.h.schemeCode];
       g.price = rep.m.price; g.hasPrice = rep.m.hasPrice; g.priceSource = rep.m.priceSource;
-      g.dayPct = rep.m.hasPrice ? (g.type === 'stock' && rep.h.position === 'short' ? -rep.dayChangePct : rep.dayChangePct) : NaN;
+      g.dayPct = rep.m.hasPrice && rep.m.dayKnown !== false ? (g.type === 'stock' && rep.h.position === 'short' ? -rep.dayChangePct : rep.dayChangePct) : NaN;
       g.avg = g.longQty ? g.longCost / g.longQty : NaN;
       g.shortAvg = g.shortQty ? g.shortCost / g.shortQty : NaN;
       g.pnlPct = g.exposure ? g.pnl / g.exposure * 100 : 0;
@@ -2013,7 +2982,7 @@
     var inv = 0, val = 0, pnl = 0, day = 0;
     groups.forEach(function (g) { inv += g.invested; val += g.value; pnl += g.pnl; day += g.day; });
     var nS = groups.filter(function (g) { return g.type === 'stock'; }).length, nM = groups.length - nS, multi = groups.filter(function (g) { return g.folders.length > 1; }).length;
-    var h = '<div class="sum-strip"><div><span class="muted">Value</span><b>' + C.fmtShort(val) + '</b></div><div><span class="muted">Invested</span><b>' + C.fmtShort(inv) + '</b></div><div><span class="muted">P&amp;L</span><b class="' + cls(pnl) + '">' + sgn(pnl, C.fmtShort) + '</b></div><div><span class="muted">Today</span><b class="' + cls(day) + '">' + sgn(day, C.fmtShort) + '</b></div></div>';
+    var h = '<div class="sum-strip"><div><span class="muted">Value</span><b>' + C.fmtShort(val) + '</b></div><div><span class="muted">Invested</span><b>' + C.fmtShort(inv) + '</b></div><div><span class="muted">P&amp;L</span><b class="' + cls(pnl) + '">' + sgn(pnl, C.fmtShort) + '</b></div><div><span class="muted">' + dayWord() + '</span><b class="' + cls(day) + '">' + sgn(day, C.fmtShort) + '</b></div></div>';
     h += '<p class="hint comb-note">' + nS + ' stock' + (nS === 1 ? '' : 's') + (nM ? ' · ' + nM + ' fund' + (nM === 1 ? '' : 's') : '') + ' combined across ' + esc(scopeName() === 'Whole family' ? 'the whole family' : scopeName()) + (multi ? ' · ' + multi + ' held in more than one folder' : '') + '. Tap one to see who holds how much.' + (holdFilter.cls !== 'all' && holdFilter.cls !== 'stock' && holdFilter.cls !== 'mf' ? '' : '') + '</p>';
     if (!groups.length) return h + '<div class="card empty"><div class="em">📭</div>' + (holdFilter.cls === 'fd' || holdFilter.cls === 'others' ? 'The combined view covers stocks and mutual funds. Switch to List for FDs and other assets.' : 'No stocks or funds match these filters.') + '</div>';
     if (isWide()) {
@@ -2096,12 +3065,13 @@
   function holdersHtml(g, useScope) {
     var isMf = g.type === 'mf', unit = isMf ? 'units' : 'shares', dec = isMf ? 3 : 4;
     var q = g.quote || {};
-    var x = '<div class="card gs-head"><div class="muted small">' + (isMf ? 'Scheme ' + esc(g.rep.h.schemeCode || '—') : esc(g.label || g.symbol) + ' · ' + esc(g.exchanges.join(' + '))) + (g.isin ? ' · ISIN ' + esc(g.isin) : '') + ' · ' + esc(useScope ? scopeName() : 'Whole family') + '</div>';
+    var x = '<div class="card gs-head"><div class="muted small">' + (isMf ? 'Scheme ' + esc(g.rep.h.schemeCode || '—') + (g.rep.h.msId ? ' · broker code ' + esc(g.rep.h.msId) : '') : esc(g.label || g.symbol) + ' · ' + esc(g.exchanges.join(' + '))) + (g.isin ? ' · ISIN ' + esc(g.isin) : '') + ' · ' + esc(useScope ? scopeName() : 'Whole family') + '</div>';
+    if (!isMf && g.rep && g.rep.h) x += stockCodesHtml(g.rep.h, true);
     x += '<div class="gs-total"><b>' + C.fmtNum(g.longQty, dec) + '</b> <span>' + unit + (g.shortQty ? ' long' : '') + '</span>';
     if (g.shortQty) x += ' <span class="badge short">SHORT ' + C.fmtNum(g.shortQty, dec) + '</span> <span class="muted small">net ' + C.fmtNum(g.longQty - g.shortQty, dec) + '</span>';
     x += '</div><div class="gs-held"><span class="pdots">' + personDots(g) + '</span>held by ' + holdersText(g) + '</div>';
     // price line with source
-    if (isMf) x += '<div class="gs-price"><b>NAV ' + (g.hasPrice ? C.fmtNum(g.price, 4) : '—') + '</b>' + (q.date ? ' <span class="muted">as of ' + esc(q.date) + '</span>' : '') + ' <span class="src">AMFI</span></div>';
+    if (isMf) x += '<div class="gs-price"><b>NAV ' + (g.hasPrice ? C.fmtNum(g.price, 4) : '—') + '</b>' + (q.date ? ' <span class="muted">as of ' + esc(q.date) + '</span>' : '') + ' <span class="src">AMFI</span>' + mfStarBadge(g.rep.h) + '</div>';
     else {
       x += '<div class="gs-price"><b>' + (g.hasPrice ? C.fmtINR(g.price) : '—') + '</b>';
       if (q && isFinite(q.price) && isFinite(q.prevClose) && q.prevClose) x += ' <span class="' + cls(q.price - q.prevClose) + '">' + sgn(q.price - q.prevClose, function (v) { return C.fmtNum(v, 2); }) + ' (' + C.fmtPct((q.price - q.prevClose) / q.prevClose * 100) + ') today</span>';
@@ -2111,7 +3081,7 @@
     x += '<div><small>Total value</small><b>' + C.fmtINR(g.value, 0) + '</b></div>';
     x += '<div><small>' + (g.shortQty && !g.longQty ? 'Exposure at entry' : 'Invested') + '</small><b>' + C.fmtINR(g.exposure, 0) + '</b></div>';
     x += '<div><small>Unrealised P&amp;L</small><b class="' + cls(g.pnl) + '">' + sgn(g.pnl, function (v) { return C.fmtINR(v, 0); }) + ' (' + C.fmtPct(g.pnlPct) + ')</b></div>';
-    x += '<div><small>Today\'s P&amp;L</small><b class="' + cls(g.day) + '">' + sgn(g.day, function (v) { return C.fmtINR(v, 0); }) + '</b></div>';
+    x += '<div><small>' + dayWord() + ' P&amp;L</small><b class="' + cls(g.day) + '">' + sgn(g.day, function (v) { return C.fmtINR(v, 0); }) + '</b></div>';
     x += '<div><small>Avg cost (weighted)</small><b>' + (isFinite(g.avg) ? C.fmtINR(g.avg, isMf ? 4 : 2) : '—') + '</b></div>';
     x += '<div><small>' + (g.shortQty ? 'Avg sell price (short)' : 'Holders') + '</small><b>' + (g.shortQty ? C.fmtINR(g.shortAvg) : holdersText(g)) + '</b></div>';
     x += '</div>';
@@ -2147,7 +3117,8 @@
         var avg = isMf ? (qy ? r.invested / qy : NaN) : (+r.h.avgPrice || NaN);
         var inv = isMf ? r.invested : r.m.exposure, val = isMf ? r.value : r.m.marketValue;
         var rp = short ? (g.shortQty ? qy / g.shortQty * 100 : NaN) : (g.longQty ? qy / g.longQty * 100 : NaN);
-        var srcBits = [m.broker || r.h.source || ''].filter(function (s) { return s && s !== 'Manual'; });
+        var srcBits = [isMf ? (mfPlatformOf(r.h) ? 'via ' + mfPlatformOf(r.h) : 'Broker not set') : (m.broker || r.h.source || '')].filter(function (s) { return s && s !== 'Manual'; });
+        if (isMf) srcBits.unshift(r.h.folio ? 'Folio ' + r.h.folio : 'Folio not added');
         if (!isMf) srcBits.push((r.h.exchange || 'NSE') + (/^\d{6}$/.test(C.cleanSymbol(r.h.symbol)) ? ' ' + C.cleanSymbol(r.h.symbol) : ''));
         x += '<div class="bk-row' + (short ? ' short' : '') + '" data-hid="' + esc(r.id) + '"><div class="bk-f"><b>' + esc(m.name || 'Unassigned') + '</b>' + (short ? ' <span class="badge short">SHORT</span>' : '') + priceTag(r.type === 'stock' ? r.m.priceSource : '') + '<small>' + esc(srcBits.join(' · ')) + '</small></div>' +
           '<div class="bk-c" data-l="Qty">' + (short ? '−' : '') + C.fmtNum(qy, dec) + '</div>' +
@@ -2172,6 +3143,37 @@
     return x;
   }
 
+  // ---------------- 2.19.6: price charts kept on the device + "data as of" / source line ----------------
+  var chartReq = 0, chartInflight = {}, CHART_KEEP = 24, navHistMem = {};
+  function chartFetch(ys, range, iv) {
+    var k = ys + '|' + range;
+    if (chartInflight[k]) return chartInflight[k];
+    var p = yahoo('/v8/finance/chart/' + encodeURIComponent(ys) + '?range=' + range + '&interval=' + iv, true).then(function (t) { return C.parseYahooChart(t); });
+    chartInflight[k] = p;
+    var done = function () { if (chartInflight[k] === p) delete chartInflight[k]; };
+    p.then(done, done);
+    return p;
+  }
+  function chartCacheGet(key) {
+    var c = (CACHE.charts || {})[key];
+    return c && Array.isArray(c.s) && c.s.length >= 2 ? c : null;
+  }
+  function chartCachePut(key, q) {
+    var all = CACHE.charts = CACHE.charts || {};
+    all[key] = { t: Date.now(), s: q.series.map(function (p) { return [p[0], +(+p[1]).toFixed(4)]; }), pc: q.prevClose };
+    var ks = Object.keys(all).sort(function (a, b) { return all[b].t - all[a].t; });
+    ks.slice(CHART_KEEP).forEach(function (k) { delete all[k]; });
+    saveCache();
+  }
+  function chartNoData(e) { return /no data|not found|404|delisted|no chart/i.test(String(e && e.message || e)); }
+  // label: 'Yahoo' | 'NSE' | 'BSE' | 'Cached' | 'mfapi.in' | '' ; asOf = time of the last data point
+  function chartSrcLine(el, label, asOf, extra, dateOnly) {
+    if (!el) return;
+    var when = !asOf ? '' : dateOnly ? new Date(asOf).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' }) : new Date(asOf).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' }) + ' IST';
+    el.innerHTML = (label ? '<span class="src-badge src-' + esc(label.toLowerCase().replace(/[^a-z]/g, '')) + '">' + esc(label) + '</span> ' : '') +
+      (when ? 'Data as of ' + esc(when) : '') + (extra ? (when ? ' · ' : '') + esc(extra) : '');
+  }
+
   // ---------------- stock detail ----------------
   function openStockDetail(h) {
     openSheet(C.stockName(h) || h.symbol, function (body, entry) { stockDetailInto(body, entry, h, {}); });
@@ -2187,18 +3189,20 @@
         var q = CACHE.quotes[ys];
         var r = C.holdingRow(h, { members: S.members, quotes: CACHE.quotes, navs: CACHE.navs });
         var m = r.m;
-        var x = '<div class="card"><div class="row between"><div><div class="muted small">' + esc(ys) + ' · ' + esc(h.exchange || 'NSE') + (h.position === 'short' ? ' · <span class="badge short">SHORT</span>' : '') + '</div>';
+        var x = '<div class="card"><div class="row between"><div><div class="muted small">' + esc(ys) + ' · ' + esc(h.exchange || 'NSE') + (h.isin ? ' · ISIN ' + esc(h.isin) : '') + (h.bseCode ? ' · BSE ' + esc(h.bseCode) : '') + (h.position === 'short' ? ' · <span class="badge short">SHORT</span>' : '') + '</div>';
         x += '<div style="font-size:28px;font-weight:800;margin-top:4px">' + (m.hasPrice ? C.fmtINR(m.price) : '—') + '</div>';
         if (q && q.prevClose > 0 && q.price > 0) x += '<div class="' + cls(q.price - q.prevClose) + '" style="font-weight:600">' + sgn(q.price - q.prevClose, function (v) { return C.fmtNum(v, 2); }) + ' (' + C.fmtPct((q.price - q.prevClose) / q.prevClose * 100) + ') today</div>';
         x += '<div class="psrc">' + (q ? srcTag(q) + (q.src === 'yahoo' || !q.src ? ' <span class="muted">Yahoo Finance may be delayed ~15 min</span>' : '') + (q.stale ? ' · <span class="warn-t">last known (refresh failed)</span>' : '') : '<span class="warn-t">No price yet: valued at cost</span>') + '</div>';
         x += '<div class="psrc" id="bseLive"><button class="btn sm ghost" id="bseBtn" type="button">⚡ Get live ' + (isBseScrip(h) || !nseAvailable() ? 'BSE' : 'NSE / BSE') + ' price now</button></div>';
         x += '</div></div>';
         x += '<div class="chips" style="margin-top:12px">' + [['1d', '1D'], ['5d', '5D'], ['1mo', '1M'], ['6mo', '6M'], ['1y', '1Y'], ['5y', '5Y']].map(function (rg) { return '<button class="chip' + (range === rg[0] ? ' on' : '') + '" data-rg="' + rg[0] + '">' + rg[1] + '</button>'; }).join('') + '</div>';
-        x += '<div class="chart-box"><div class="chart-tip" id="ctip"></div><canvas id="pchart"></canvas></div></div>';
+        x += '<div class="chart-box"><div class="chart-tip" id="ctip"></div><canvas id="pchart"></canvas></div><div class="chart-src" id="csrc" aria-live="polite"></div></div>';
         if (!o.group) x += '<div class="card"><h3>Your position</h3><div class="stats">';
         if (!o.group) x += '<div><small>Quantity</small><b>' + C.fmtNum(h.qty, 4) + '</b></div><div><small>Avg ' + (h.position === 'short' ? 'sell' : 'buy') + ' price</small><b>' + C.fmtINR(h.avgPrice) + '</b></div>';
         if (!o.group) x += '<div><small>' + (h.position === 'short' ? 'Exposure at entry' : 'Invested') + '</small><b>' + C.fmtINR(m.exposure, 0) + '</b></div><div><small>Market value</small><b>' + C.fmtINR(m.marketValue, 0) + '</b></div>';
-        if (!o.group) x += '<div><small>Unrealised P&amp;L</small><b class="' + cls(m.pnl) + '">' + sgn(m.pnl, function (v) { return C.fmtINR(v, 0); }) + ' (' + C.fmtPct(m.pnlPct) + ')</b></div><div><small>Today\'s P&amp;L</small><b class="' + cls(m.dayChange) + '">' + sgn(m.dayChange, function (v) { return C.fmtINR(v, 0); }) + '</b></div>';
+        if (!o.group) x += '<div><small>Unrealised P&amp;L</small><b class="' + cls(m.pnl) + '">' + sgn(m.pnl, function (v) { return C.fmtINR(v, 0); }) + ' (' + C.fmtPct(m.pnlPct) + ')</b></div><div><small>' + dayWord() + ' P&amp;L</small><b class="' + cls(m.dayChange) + '">' + sgn(m.dayChange, function (v) { return C.fmtINR(v, 0); }) + '</b></div>';
+        if (!o.group && hasImportedPnl(h, 'realizedPnl')) x += '<div><small>Realised P&amp;L</small><b class="' + cls(+h.realizedPnl) + '">' + sgn(+h.realizedPnl, function (v) { return C.fmtINR(v, 0); }) + '</b></div>';
+        if (!o.group && hasImportedPnl(h, 'statementUnrealisedPnl')) x += '<div><small>Statement unrealised P&amp;L</small><b class="' + cls(+h.statementUnrealisedPnl) + '">' + sgn(+h.statementUnrealisedPnl, function (v) { return C.fmtINR(v, 0); }) + '</b></div>';
         if (!o.group) x += '<div><small>Member</small><b>' + esc(r.member) + '</b></div><div><small>Buy date</small><b>' + (h.buyDate ? C.fmtDate(h.buyDate) : '—') + '</b></div>';
         if (!o.group) x += '</div></div>';
         if (q) {
@@ -2219,12 +3223,14 @@
           x += '<div class="card"><h3>Corporate events <span class="muted small">NSE</span></h3>' + (evs.length ? evs.filter(function (e) { return e.date >= nowD; }).concat(evs.filter(function (e) { return e.date < nowD; }).reverse()).slice(0, 10).map(eventHtml).join('') : '<div class="muted small">' + (CACHE.events ? 'No events in the last year or the next 90 days.' : 'Loading…') + '</div>') + '</div>';
         }
         if ((h.exchange || 'NSE') === 'NSE' && !/^0P/.test(h.symbol)) x += shareholdingCard(h.symbol);
+        x += stockSugHtml(ys);
         x += '<div class="card"><h3>Latest news</h3><div id="snews" class="muted small">Loading…</div></div>';
         if (!o.group) x += '<div class="row" style="gap:10px"><button class="btn ghost block" id="edit">Edit</button><button class="btn danger block" id="del">Delete</button></div>';
         else x += '<p class="hint">To edit or delete one folder\'s holding, open the Holders tab and tap that folder.</p>';
         body.innerHTML = x;
         $$('[data-rg]', body).forEach(function (b) { b.onclick = function () { range = b.getAttribute('data-rg'); draw(); }; });
         if (!o.group) { $('#edit', body).onclick = function () { openForm('stock', h); }; $('#del', body).onclick = function () { deleteHolding(h); }; }
+        var ssb = $('#stSugBtn', body); if (ssb) ssb.onclick = function () { runStockSuggest(ys, function () { if (document.body.contains(body)) draw(); }); };
         loadChart();
         loadNewsInto($('#snews', body), h, 8);
         fillShareholding($('#shBox', body), h.symbol);
@@ -2242,28 +3248,237 @@
       }
       function loadChart() {
         var iv = { '1d': '5m', '5d': '15m', '1mo': '1d', '6mo': '1d', '1y': '1d', '5y': '1wk' }[range];
-        var canvas = $('#pchart', body), tip = $('#ctip', body);
-        var intraday = range === '1d' || range === '5d';
-        yahoo('/v8/finance/chart/' + encodeURIComponent(ys) + '?range=' + range + '&interval=' + iv).then(function (t) {
-          var q = C.parseYahooChart(t);
-          if (!document.body.contains(canvas)) return;
-          var first = q.series.length ? q.series[0][1] : 0, lastV = q.series.length ? q.series[q.series.length - 1][1] : 0;
-          var chg = range === '1d' && q.prevClose ? lastV - q.prevClose : lastV - first;
-          var base = range === '1d' ? q.prevClose : first;
-          Charts.line(canvas, q.series, {
-            tip: tip, baseline: range === '1d' ? q.prevClose : undefined,
-            defaultTip: (chg >= 0 ? '+' : '') + C.fmtNum(chg) + ' (' + C.fmtPct(base ? chg / base * 100 : 0) + ') in ' + range.toUpperCase(),
+        var canvas = $('#pchart', body), tip = $('#ctip', body), src = $('#csrc', body);
+        if (!canvas) return;
+        var intraday = range === '1d' || range === '5d', rg = range, key = ys + '|' + rg;
+        var my = ++chartReq;
+        function current() { return my === chartReq && document.body.contains(canvas); }
+        function paint(series, prevClose, label, asOf) {
+          var first = series.length ? series[0][1] : 0, lastV = series.length ? series[series.length - 1][1] : 0;
+          var chg = rg === '1d' && prevClose ? lastV - prevClose : lastV - first;
+          var base = rg === '1d' ? prevClose : first;
+          Charts.line(canvas, series, {
+            tip: tip, baseline: rg === '1d' ? prevClose : undefined,
+            defaultTip: (chg >= 0 ? '+' : '') + C.fmtNum(chg) + ' (' + C.fmtPct(base ? chg / base * 100 : 0) + ') in ' + rg.toUpperCase(),
             fmtY: function (v) { return C.fmtNum(v, 2); },
-            fmtX: function (ts) { return intraday ? new Date(ts).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }) : new Date(ts).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: range === '5y' || range === '1y' ? '2-digit' : undefined }); },
+            fmtX: function (ts) { return intraday ? new Date(ts).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }) : new Date(ts).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: rg === '5y' || rg === '1y' ? '2-digit' : undefined }); },
             fmtTip: function (p) { return C.fmtINR(p[1]) + ' · ' + new Date(p[0]).toLocaleString('en-IN', intraday ? { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' } : { day: 'numeric', month: 'short', year: 'numeric' }); }
           });
-        }).catch(function (e) { if (document.body.contains(canvas)) Charts.line(canvas, [], { empty: 'Chart unavailable: ' + e.message }); });
+          chartSrcLine(src, label, asOf || (series.length ? series[series.length - 1][0] : 0), '', !intraday);
+        }
+        var c = chartCacheGet(key);
+        if (c) paint(c.s, c.pc, 'Cached', c.s[c.s.length - 1][0]);
+        else { Charts.line(canvas, [], { loading: true }); chartSrcLine(src, '', 0, 'Loading chart…'); }
+        // a cached chart that is still fresh is not fetched again
+        if (c && Date.now() - c.t < (intraday ? quoteTtl() : 6 * 3600000)) return;
+        chartFetch(ys, rg, iv).then(function (q) {
+          if (!q.series || q.series.length < 2) throw new Error('no data');
+          chartCachePut(key, q);
+          if (current()) paint(q.series, q.prevClose, 'Yahoo');
+        }).catch(function (e) {
+          if (!current()) return;
+          if (c) { chartSrcLine(src, 'Cached', c.s[c.s.length - 1][0], 'could not refresh', !intraday); return; }
+          Charts.line(canvas, [], { empty: chartNoData(e) ? 'No chart data' : 'Chart unavailable · check your connection' });
+          chartSrcLine(src, '', 0, chartNoData(e) ? 'Yahoo Finance has no chart for this holding' : 'Could not load the chart (' + e.message + ')');
+        });
       }
       entry.refresh = function () { draw(); };
       draw();
       ensureEvents();
       if (!CACHE.quotes[ys] || (WEB && CACHE.quotes[ys].dayHigh === undefined)) fetchQuote(ys).then(function () { saveCache(); if (entry.refresh) entry.refresh(); }).catch(function () { });
     })();
+  }
+
+  // ---------------- 2.20.0: MF star rating (js/mfrating.js) ----------------
+  // Each fund is ranked against up to 15 peers of its SEBI category and plan (Direct / Regular, Growth option, from
+  // data/mf-cats.json) on 1y / 3y / 5y CAGR, median rolling 1-year return and 3-year max drawdown (mfapi.in NAV, last
+  // ~5 years). Own funds are re-rated once a day, peer measures are kept 3 days. No stars when peers cannot load.
+  var MFR = { cats: null, catsP: null, job: null, done: 0, total: 0, err: '' };
+  function mfCats() {
+    if (MFR.cats) return Promise.resolve(MFR.cats);
+    if (!MFR.catsP) MFR.catsP = fetch('data/mf-cats.json').then(function (r) { if (!r.ok) throw new Error('mf categories ' + r.status); return r.json(); })
+      .then(function (j) { MFR.cats = j; return j; }, function (e) { MFR.catsP = null; throw e; });
+    return MFR.catsP;
+  }
+  function mfmFresh(e, peer) { return !!e && (peer ? Date.now() - e.ts < 3 * 864e5 : istDayKey(e.ts) === istDayKey()); }
+  function r2(v) { return typeof v === 'number' && isFinite(v) ? Math.round(v * 100) / 100 : null; }
+  function mfMetrics(code, peer, force, pri) {
+    CACHE.mfm = CACHE.mfm || {};
+    var e = CACHE.mfm[code];
+    if (!force && mfmFresh(e, peer)) return Promise.resolve(e.m);
+    var u = 'https://api.mfapi.in/mf/' + encodeURIComponent(code) + '?startDate=' + istDayKey(Date.now() - (5 * 365 + 45) * 864e5) + '&endDate=' + istDayKey();
+    return httpGet(u, null, pri ? { pri: true } : null).then(function (t) {
+      var m = MFRating.metrics(MFRating.series(t), Date.now());
+      CACHE.mfm[code] = { ts: Date.now(), m: m ? { r1: r2(m.r1), r3: r2(m.r3), r5: r2(m.r5), roll: r2(m.roll), dd: r2(m.dd) } : null };
+      return CACHE.mfm[code].m;
+    });
+  }
+  function mfName(code) { var o = window.MFLIST && MFLIST.byCode(+code); return o ? o.schemeName : 'Scheme ' + code; }
+  function mfRateCode(h, cats) {
+    var code = +h.schemeCode; if (!cats || !window.MFLIST) return code;
+    return MFRating.growthSibling(cats, function (c) { var o = MFLIST.byCode(c); return o && o.schemeName; }, code) || code;
+  }
+  function mfRatingOf(h) {
+    var m = CACHE.mfr || {}, r = h && h.schemeCode ? m['h' + h.schemeCode] : null;
+    return r && m[r] ? m[r] : null;
+  }
+  var mfPaintT = 0;
+  function mfPaint(now) {
+    if (now) { clearTimeout(mfPaintT); mfPaintT = 0; if (tab === 'mfs') render(true); else refreshSheets(); return; }
+    if (!mfPaintT) mfPaintT = setTimeout(function () { mfPaintT = 0; if (tab === 'mfs') render(true); else refreshSheets(); }, 1500);
+  }
+  // codes: only these schemeCodes (a fund's detail); force: refetch the funds' own NAV (Suggestions)
+  function ensureMfStars(force, codes, pri) {
+    if (MFR.job) return MFR.job;
+    var hs = S.holdings.filter(function (h) { return h.type === 'mf' && h.schemeCode && (!codes || codes.indexOf(String(h.schemeCode)) >= 0); });
+    if (!hs.length || !window.MFRating) return Promise.resolve();
+    if (!force && MFR.failAt && Date.now() - MFR.failAt < 5 * 60000) return Promise.resolve(); // offline: no retry loop
+    CACHE.mfr = CACHE.mfr || {};
+    MFR.err = '';
+    MFR.job = mfCats().then(function (cats) {
+      return (window.MFLIST ? MFLIST.load().catch(function () { }) : Promise.resolve()).then(function () {
+        var todo = {}, now = Date.now();
+        hs.forEach(function (h) {
+          var rc = String(mfRateCode(h, cats)); CACHE.mfr['h' + h.schemeCode] = rc;
+          var r = CACHE.mfr[rc];
+          if (!force && r && istDayKey(r.ts) === istDayKey() && (r.stars !== null || now - r.ts < 30 * 60000)) return; // a failed rating retries after 30 min
+          todo[rc] = MFRating.pickPeers(cats, rc, 15);
+        });
+        var codesTodo = Object.keys(todo); if (!codesTodo.length) return false;
+        var all = {}; codesTodo.forEach(function (c) { all[c] = 0; ((todo[c] && todo[c].peers) || []).forEach(function (p) { if (!(p in all)) all[p] = 1; }); });
+        var list = Object.keys(all); MFR.done = 0; MFR.total = list.length;
+        return pool(list, 6, function (c) { return mfMetrics(c, all[c] === 1, !!force && all[c] === 0, pri).catch(function (e) { MFR.err = (e && e.message) || 'mfapi.in unavailable'; return null; }).then(function () { MFR.done++; mfPaint(); }); })
+          .then(function () {
+            codesTodo.forEach(function (c) {
+              var pk = todo[c], at = Date.now();
+              if (!pk) { CACHE.mfr[c] = { ts: at, stars: null, why: 'Category not in the AMFI list: not rated' }; return; }
+              var self = (CACHE.mfm[c] || {}).m || null, peers = pk.peers.map(function (p) { return (CACHE.mfm[p] || {}).m; }).filter(Boolean);
+              CACHE.mfr[c] = Object.assign({ ts: at, cat: pk.category, direct: pk.direct, sib: String(c) }, MFRating.rate(self, peers));
+            });
+            return true;
+          });
+      });
+    }).catch(function (e) { MFR.err = (e && e.message) || 'rating unavailable'; MFR.failAt = Date.now(); return true; }).then(function (changed) { MFR.job = null; if (changed) { saveCache(); mfPaint(true); } });
+    return MFR.job;
+  }
+  // best-rated peers (top 3 by score) for a fund, each peer rated against the rest of the sample
+  function mfAlternatives(h) {
+    var cats = MFR.cats, rc = cats ? String(mfRateCode(h, cats)) : '', pk = rc && MFRating.pickPeers(cats, rc, 15);
+    if (!pk) return [];
+    var pool0 = [rc].concat(pk.peers.map(String)), ms = {}, ratings = {};
+    pool0.forEach(function (c) { var e = (CACHE.mfm || {})[c]; if (e && e.m) ms[c] = e.m; });
+    Object.keys(ms).forEach(function (c) { ratings[c] = MFRating.rate(ms[c], Object.keys(ms).filter(function (o) { return o !== c; }).map(function (o) { return ms[o]; })); });
+    return MFRating.suggest(rc, ratings, 3).map(function (c) { return { code: c, name: mfName(c), r: ratings[c] }; });
+  }
+  function starsHtml(v, sm) {
+    var lbl = 'Rated ' + v + ' of 5 stars', x = '<span class="mf-stars' + (sm ? ' sm' : '') + '" role="img" aria-label="' + lbl + '" title="' + lbl + '">';
+    for (var i = 1; i <= 5; i++) x += '<i class="st ' + (v >= i ? 'f' : (v >= i - 0.5 ? 'h' : 'e')) + '" aria-hidden="true">★</i>';
+    return x + '</span>';
+  }
+  function mfStarBadge(h) {
+    var r = mfRatingOf(h); if (!r || r.stars === null || r.stars === undefined) return '';
+    return ' ' + starsHtml(r.stars, true) + (r.switchHint ? ' <span class="badge neg mf-switch" title="Bottom of its category on past returns: consider switching">Switch?</span>' : '');
+  }
+  function mfRatingCard(h) {
+    var r = mfRatingOf(h), x = '<div class="card mf-rate"><h3>⭐ Category rating <span class="muted small">rule-based, past NAV</span></h3>';
+    if (!h.schemeCode) return x + '<p class="hint">Choose the scheme to rate it against its category.</p></div>';
+    if (MFR.job && (!r || codesBusy(h))) x += '<div class="pstat">⏳ Comparing with category peers <span>' + MFR.done + ' / ' + MFR.total + '</span><div class="prog"><i style="width:' + (MFR.total ? MFR.done / MFR.total * 100 : 0).toFixed(0) + '%"></i></div></div>';
+    if (r && r.stars !== null && r.stars !== undefined) {
+      x += '<div class="row gap wrap" style="align-items:center">' + starsHtml(r.stars) + (r.switchHint ? '<span class="badge neg mf-switch">Switch?</span>' : '') + '</div>';
+      x += '<p class="small" style="margin:6px 0 0">' + esc(r.why) + '</p><p class="hint" style="margin:4px 0 0">' + esc(r.cat || '') + ' · ' + (r.direct ? 'Direct' : 'Regular') + ' plan · vs ' + r.peers + ' peers' + (String(r.sib) !== String(h.schemeCode) ? ' · rated on the Growth option of this fund' : '') + '</p>';
+    } else if (r) x += '<p class="hint">No stars: ' + esc(r.why || 'not rated') + (MFR.err ? ' (' + esc(MFR.err) + ')' : '') + '</p>';
+    else if (!MFR.job) x += '<p class="hint">Not rated yet' + (MFR.err ? ' (' + esc(MFR.err) + ')' : '') + '.</p>';
+    var so = mfSugOpen[h.id];
+    x += '<div class="row gap mt"><button type="button" class="btn sm ghost" data-mfsug="' + esc(h.id) + '"' + (so === 'loading' ? ' disabled' : '') + '>💡 Suggestions</button></div><div class="mf-sug-box">' + (so === 'loading' ? '<p class="hint">⏳ Fetching current NAVs from mfapi.in…</p>' : (so ? mfSuggestHtml(h) : '')) + '</div>';
+    return x + '<p class="hint" style="margin:6px 0 0">5 = top of its category, ½ = bottom. Based on 1y / 3y / 5y return, rolling 1-year return and the worst fall. Rule-based, not investment advice.</p></div>';
+  }
+  function codesBusy() { return !!MFR.job; }
+  function mfSuggestHtml(h) {
+    var r = mfRatingOf(h);
+    if (!r || r.stars === null || r.stars === undefined) return '<p class="hint">No rating, so no suggestion' + (r && r.why ? ': ' + esc(r.why) : '') + '.</p>';
+    if (r.stars > 2) return '<p class="small">✅ ' + (r.stars >= 4 ? 'Rated well' : 'Mid-table') + ' in its category: no switch suggested. Review again if it slips to 2 stars or less.</p>';
+    var alt = mfAlternatives(h);
+    if (!alt.length) return '<p class="hint">No better-rated peer found in the sample.</p>';
+    return '<p class="small"><b>Better-rated funds in the same category</b> (' + (r.direct ? 'Direct' : 'Regular') + ', Growth):</p>' + alt.map(function (a) {
+      return '<div class="mf-alt"><b>' + esc(a.name) + '</b> ' + starsHtml(a.r.stars, true) + '<small>' + esc(a.r.why) + '</small></div>';
+    }).join('') + '<p class="hint">Check exit load and capital-gains tax before switching. Rule-based on past NAV, not investment advice.</p>';
+  }
+  var mfSugOpen = {};
+  function bindMfSuggest(root, h, done) {
+    var b = $('[data-mfsug]', root); if (!b) return;
+    b.onclick = function () {
+      mfSugOpen[h.id] = 'loading'; if (done) done();
+      var go = function () { return ensureMfStars(true, [String(h.schemeCode)], true); };
+      (MFR.job ? MFR.job.then(go) : go()).then(function () { mfSugOpen[h.id] = true; if (done) done(); });
+    };
+  }
+
+  // ---------------- 2.20.0: Suggestions (only on request; rule-based, not advice) ----------------
+  var STSUG = {};
+  function verdictBadge(v) { return '<span class="badge ' + (v === 'Hold' ? 'pos' : v === 'Review' ? 'neg' : 'warn') + '">' + esc(v) + '</span>'; }
+  function adviceHtml(a) {
+    return '<div class="row gap wrap" style="align-items:center">' + verdictBadge(a.verdict) + '<b>' + esc(a.why) + '</b></div><ul class="sug-pts">' + a.points.map(function (p) { return '<li>' + esc(p) + '</li>'; }).join('') + '</ul>';
+  }
+  function stockSugHtml(ys) {
+    var st = STSUG[ys], x = '<div class="card st-sug"><h3>💡 Suggestions <span class="muted small">rule-based trend check</span></h3>';
+    if (!st) x += '<p class="hint">Press to fetch the latest daily chart and summarise the trend: 50 / 200-day averages, 52-week position and any chart pattern.</p>';
+    else if (st.loading) x += '<p class="hint">⏳ Fetching the latest daily chart…</p>';
+    else if (st.err) x += '<p class="hint warn-t">Could not load the chart (' + esc(st.err) + ').</p>';
+    else x += adviceHtml(st.a);
+    return x + '<button type="button" class="btn sm ghost" id="stSugBtn"' + (st && st.loading ? ' disabled' : '') + '>' + (st && st.a ? '⟳ Check again' : '💡 Suggestions') + '</button><p class="hint" style="margin:6px 0 0">Hold = uptrend above rising averages · Watch = mixed · Review = downtrend or a bearish breakdown. Rule-based on Yahoo daily data, not investment advice.</p></div>';
+  }
+  function runStockSuggest(ys, done) {
+    STSUG[ys] = { loading: true }; done();
+    yahoo('/v7/finance/spark?symbols=' + encodeURIComponent(ys) + '&range=1y&interval=1d', true).then(function (t) {
+      var B = Signals.bars(t), b = B[ys] || B[Object.keys(B)[0]];
+      if (!b) throw new Error('no chart data');
+      if (window.BarStore) BarStore.put(ys, { d: istDayKey(), ts: Date.now(), b: b });
+      var a = Signals.advice(Signals.mergeCandles(Signals.cloneBars(b), (CACHE.candles || {})[ys]));
+      if (!a) throw new Error('not enough history');
+      STSUG[ys] = { a: a, at: Date.now() };
+    }).catch(function (e) { STSUG[ys] = { err: (e && e.message) || 'unavailable' }; }).then(done);
+  }
+  // Signals page: every held stock in view (trend verdicts) + funds rated 2 stars or less (better-rated peers)
+  function openSuggestions() {
+    var st = { stage: 'start' };
+    openSheet('💡 Suggestions', function (body, entry) {
+      function draw() {
+        if (!document.body.contains(body)) return;
+        var held = heldStockSet(true), syms = Object.keys(held);
+        var x = '<p class="hint" style="margin-top:0">Fetched now from Yahoo (daily charts) and mfapi.in (NAVs) for ' + esc(isScoped() ? scopeName() : 'the whole family') + '. Rule-based screens, not investment advice.</p>';
+        x += '<div class="card"><h3>📈 Stocks · trend check <span class="muted small">' + syms.length + '</span></h3>';
+        if (st.stage === 'stocks') x += '<div class="pstat">🔎 Fetching daily charts <span>' + SIG.done + ' / ' + SIG.total + '</span><div class="prog"><i style="width:' + (SIG.total ? SIG.done / SIG.total * 100 : 0).toFixed(0) + '%"></i></div></div>';
+        var rows = syms.map(function (y) { var e = (CACHE.sig || {})[y], h = held[y]; return e && e.a ? { ys: y, label: C.stockLabel(h), a: e.a, p: (e.p || []).map(function (q) { return q.name; }).join(', '), c: e.c, chg: e.chg } : null; }).filter(Boolean);
+        var ord = { Review: 0, Watch: 1, Hold: 2 };
+        rows.sort(function (a, b) { return ord[a.a.v] - ord[b.a.v] || a.label.localeCompare(b.label); });
+        var cnt = { Hold: 0, Watch: 0, Review: 0 }; rows.forEach(function (r) { cnt[r.a.v]++; });
+        if (rows.length) x += '<p class="small">' + ['Review', 'Watch', 'Hold'].map(function (v) { return verdictBadge(v) + ' ' + cnt[v]; }).join(' &nbsp; ') + '</p>' + tableHtml('sugst', [
+          { k: 's', label: 'Stock', v: function (r) { return r.label; }, td: function (r) { return '<td class="nm"><b>' + esc(r.label) + '</b><small>' + esc(r.a.w + (r.p ? ' · ' + r.p : '')) + '</small></td>'; } },
+          { k: 'v', label: 'Verdict', v: function (r) { return ord[r.a.v]; }, td: function (r) { return '<td>' + verdictBadge(r.a.v) + '</td>'; } },
+          { k: 'd', label: 'vs 200-DMA', num: 1, v: function (r) { return isFinite(r.a.d200) && r.a.d200 ? (r.c / r.a.d200 - 1) * 100 : NaN; }, td: function (r) { return isFinite(r.a.d200) && r.a.d200 ? fmtPctCell((r.c / r.a.d200 - 1) * 100, 20) : '<td class="num">—</td>'; } },
+          { k: 'w', label: '52-wk', num: 1, hideSm: 1, v: function (r) { return r.a.pos; }, td: function (r) { return '<td class="num">' + (isFinite(r.a.pos) ? Math.round(r.a.pos * 100) + '%' : '—') + '</td>'; } }
+        ], rows, { sort: 'v', dir: 'asc', rowAttr: function (r) { return ' data-sigsym="' + esc(r.ys) + '"'; } });
+        else if (st.stage !== 'stocks') x += '<p class="hint">' + (syms.length ? 'No trend data yet.' : 'No stocks in this view.') + '</p>';
+        x += '</div><div class="card"><h3>🧺 Mutual funds · switch check</h3>';
+        var mfs = S.holdings.filter(function (h) { return h.type === 'mf' && h.schemeCode && inScope(h.memberId); }), seen = {};
+        if (st.stage === 'mf' || (MFR.job && st.stage !== 'done')) x += '<div class="pstat">⏳ Comparing funds with category peers <span>' + MFR.done + ' / ' + MFR.total + '</span><div class="prog"><i style="width:' + (MFR.total ? MFR.done / MFR.total * 100 : 0).toFixed(0) + '%"></i></div></div>';
+        var low = mfs.filter(function (h) { var r = mfRatingOf(h), k = r && r.sib; if (!r || r.stars === null || r.stars === undefined || r.stars > 2 || seen[k]) return false; seen[k] = 1; return true; });
+        var rated = mfs.filter(function (h) { var r = mfRatingOf(h); return r && r.stars !== null && r.stars !== undefined; }).length;
+        if (low.length) x += low.map(function (h) { var r = mfRatingOf(h); return '<div class="mf-sug-one"><div class="row gap wrap" style="align-items:center"><b>' + esc(h.name || mfName(h.schemeCode)) + '</b>' + starsHtml(r.stars, true) + (r.switchHint ? '<span class="badge neg mf-switch">Switch?</span>' : '') + '</div><small class="muted">' + esc(r.why) + '</small>' + mfSuggestHtml(h) + '</div>'; }).join('');
+        else if (st.stage === 'done') x += '<p class="small">' + (mfs.length ? (rated ? '✅ None of the ' + rated + ' rated fund' + (rated === 1 ? '' : 's') + ' is at 2 stars or less: no switch suggested.' : 'No fund could be rated' + (MFR.err ? ' (' + esc(MFR.err) + ')' : '') + '.') : 'No mutual funds in this view.') + '</p>';
+        x += '</div>';
+        body.innerHTML = x;
+        bindTables(body, draw);
+        $$('tr[data-sigsym]', body).forEach(function (tr) { tr.onclick = function () { openStockBySym(tr.getAttribute('data-sigsym')); }; });
+      }
+      entry.refresh = draw;
+      draw();
+      var list = Object.keys(heldStockSet(true));
+      var waitSig = SIG.job ? SIG.job : Promise.resolve();
+      waitSig.then(function () { st.stage = 'stocks'; draw(); var t = setInterval(draw, 700); return ensureSignals(true, false, list).then(function () { clearInterval(t); }, function () { clearInterval(t); }); })
+        .then(function () { st.stage = 'mf'; draw(); var t = setInterval(draw, 900); return (MFR.job || Promise.resolve()).then(function () { return ensureMfStars(false, null, true); }).then(function () { clearInterval(t); }, function () { clearInterval(t); }); })
+        .then(function () { st.stage = 'done'; draw(); });
+    }, '', { size: 'wide' });
   }
 
   // ---------------- MF detail ----------------
@@ -2278,10 +3493,17 @@
         if (!document.body.contains(body)) return;
         var r = C.holdingRow(h, { members: S.members, quotes: CACHE.quotes, navs: CACHE.navs });
         var n = CACHE.navs[h.schemeCode] || {};
-        var x = '<div class="card"><div class="muted small">Scheme ' + esc(h.schemeCode) + (n.house ? ' · ' + esc(n.house) : '') + '</div>';
+        var fk = MFC ? MFC.fundKey(h) : h.msId;
+        var x = (!h.schemeCode && fk ? '<div class="card soft"><b>Scheme not confirmed yet</b><div class="hint">Your broker shows this fund as <b>' + esc(h.msId || h.isin || h.name) + '</b>. Pick the scheme once so it is priced by NAV.</div><button type="button" class="btn sm mt" id="mspick">🔎 Choose scheme</button></div>' : '');
+        if (h.schemeCode && h.msId) x += '<div class="row" style="justify-content:flex-end;margin-bottom:6px"><button type="button" class="btn sm ghost" id="mspick">🔁 Change scheme</button></div>';
+        x += '<div class="card"><div class="muted small">' + (h.schemeCode ? 'AMFI scheme ' + esc(h.schemeCode) : 'Scheme —') + (n.house ? ' · ' + esc(n.house) : '') + (h.msId ? ' · broker code ' + esc(h.msId) : '') + '</div>';
+        x += '<div class="mf-folio"><small>Folio number</small><b>' + (h.folio ? esc(h.folio) : '<span class="muted">not added · Edit to add</span>') + '</b></div>';
+        var plat = mfPlatformOf(h);
+        x += '<div class="mf-folio"><small>Broker / platform</small><b>' + (plat ? esc(plat) + (h.mfBroker ? '' : ' <span class="muted small">(from ' + (member(h.memberId) && C.mfPlatform({}, member(h.memberId)) ? 'sub-folder' : 'statement') + ')</span>') : '<span class="muted">not set · Edit to add</span>') + '</b></div>';
         x += '<div style="font-size:26px;font-weight:800;margin:4px 0">NAV ' + (r.m.hasPrice ? C.fmtNum(r.m.price, 4) : '—') + '</div><div class="muted small">as of ' + esc(n.date || '—') + (n.category ? ' · ' + esc(n.category) : '') + '</div>';
         x += '<div class="chips" style="margin-top:12px">' + [[30, '1M'], [182, '6M'], [365, '1Y'], [1095, '3Y'], [1825, '5Y']].map(function (rg) { return '<button class="chip' + (range === rg[0] ? ' on' : '') + '" data-rg="' + rg[0] + '">' + rg[1] + '</button>'; }).join('') + '</div>';
-        x += '<div class="chart-box"><div class="chart-tip" id="ctip"></div><canvas id="pchart"></canvas></div></div>';
+        x += '<div class="chart-box"><div class="chart-tip" id="ctip"></div><canvas id="pchart"></canvas></div><div class="chart-src" id="csrc" aria-live="polite"></div></div>';
+        x += mfRatingCard(h);
         if (!o.group) x += '<div class="card"><h3>Your investment</h3><div class="stats">';
         if (!o.group) x += '<div><small>Units</small><b>' + C.fmtNum(h.units, 3) + '</b></div><div><small>Avg NAV</small><b>' + (h.units ? C.fmtNum(h.invested / h.units, 4) : '—') + '</b></div>';
         if (!o.group) x += '<div><small>Invested</small><b>' + C.fmtINR(r.invested, 0) + '</b></div><div><small>Current value</small><b>' + C.fmtINR(r.value, 0) + '</b></div>';
@@ -2292,23 +3514,41 @@
         body.innerHTML = x;
         $$('[data-rg]', body).forEach(function (b) { b.onclick = function () { range = +b.getAttribute('data-rg'); draw(); }; });
         if (!o.group) { $('#edit', body).onclick = function () { openForm('mf', h); }; $('#del', body).onclick = function () { deleteHolding(h); }; }
+        bindMfSuggest(body, h, function () { if (document.body.contains(body)) draw(); });
+        var msb = $('#mspick', body); if (msb) msb.onclick = function () { chooseMfScheme(fk, function () { var nh = S.holdings.filter(function (q) { return q.id === h.id; })[0]; if (nh) { h = nh; draw(); } }); };
         drawChart();
       }
+      var histSrc = '', histErr = '';
       function drawChart() {
-        var canvas = $('#pchart', body), tip = $('#ctip', body);
-        if (!hist) { Charts.line(canvas, [], { empty: 'Loading NAV history…' }); return; }
+        var canvas = $('#pchart', body), tip = $('#ctip', body), src = $('#csrc', body);
+        if (!canvas) return;
+        if (!hist) { Charts.line(canvas, [], { loading: true, empty: 'Loading NAV history…' }); chartSrcLine(src, '', 0, 'Loading NAV history…'); return; }
         var cut = Date.now() - range * 86400000;
         var s = hist.filter(function (p) { return p[0] >= cut; });
+        if (s.length < 2) {
+          Charts.line(canvas, [], { empty: 'No chart data' });
+          chartSrcLine(src, '', 0, !h.schemeCode ? 'Choose the scheme to see its NAV chart' : (histErr ? 'Could not load NAV history (' + histErr + ')' : 'No NAV history for this period'));
+          return;
+        }
         Charts.line(canvas, s, { tip: tip, fmtY: function (v) { return C.fmtNum(v, 2); }, fmtTip: function (p) { return 'NAV ' + C.fmtNum(p[1], 4) + ' · ' + C.fmtDate(new Date(p[0])); }, defaultTip: s.length > 1 ? C.fmtPct((s[s.length - 1][1] / s[0][1] - 1) * 100) + ' over period' : '' });
+        var last = s[s.length - 1][0];
+        if (src) src.innerHTML = '<span class="src-badge src-' + (histSrc === 'Cached' ? 'cached' : 'mfapiin') + '">' + esc(histSrc || 'mfapi.in') + '</span> NAV as of ' + esc(new Date(last).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }));
       }
       entry.refresh = draw;
+      // 2.19.6: NAV history kept for this session, so reopening a fund draws at once and refreshes behind it
+      var memo = h.schemeCode && navHistMem[h.schemeCode];
+      if (memo) { hist = memo.s; histSrc = 'Cached'; }
       draw();
-      httpGet('https://api.mfapi.in/mf/' + encodeURIComponent(h.schemeCode)).then(function (t) {
+      if (memo && Date.now() - memo.t < 30 * 60000) { histSrc = 'mfapi.in'; drawChart(); }
+      else (h.schemeCode ? httpGet('https://api.mfapi.in/mf/' + encodeURIComponent(h.schemeCode)) : Promise.reject(new Error('no scheme'))).then(function (t) {
         var j = JSON.parse(t);
         hist = (j.data || []).map(function (d) { return [+C.parseDate(d.date), parseFloat(d.nav)]; }).filter(function (p) { return p[0] && !isNaN(p[1]); }).reverse();
+        histSrc = 'mfapi.in'; histErr = '';
+        if (hist.length) navHistMem[h.schemeCode] = { t: Date.now(), s: hist };
         if (document.body.contains(body)) drawChart();
-      }).catch(function () { hist = []; if (document.body.contains(body)) drawChart(); });
-      if (!CACHE.navs[h.schemeCode]) fetchNav(h.schemeCode).then(function () { saveCache(); if (entry.refresh) entry.refresh(); }).catch(function () { });
+      }).catch(function (e) { if (!memo) hist = []; histErr = e && e.message !== 'no scheme' ? e.message : ''; if (document.body.contains(body)) drawChart(); });
+      if (h.schemeCode && !mfRatingOf(h)) ensureMfStars(false, [String(h.schemeCode)], true); // 2.20.0
+      if (h.schemeCode && !CACHE.navs[h.schemeCode]) fetchNav(h.schemeCode).then(function () { saveCache(); if (entry.refresh) entry.refresh(); }).catch(function () { });
     })();
   }
 
@@ -2321,13 +3561,16 @@
   }
 
   // ---------------- add / edit forms ----------------
-  var OTHER_TYPES = [['ppf', 'PPF'], ['epf', 'EPF'], ['nps', 'NPS'], ['gold', 'Gold / SGB'], ['bond', 'Bonds'], ['realestate', 'Real estate'], ['crypto', 'Crypto'], ['other', 'Other']];
+  // 2.14.6: SGBs and bonds have their own forms ('Add SGB' / 'Add bond'); 'gold' is physical / digital gold, ETFs etc.
+  var OTHER_TYPES = [['ppf', 'PPF'], ['epf', 'EPF'], ['nps', 'NPS'], ['gold', 'Gold'], ['realestate', 'Real estate'], ['crypto', 'Crypto'], ['other', 'Other']];
   function chooseAddType() {
     picker('Add investment', [
       { label: '📈  Stock (NSE / BSE) – long or short', value: 'stock' },
       { label: '🧺  Mutual fund', value: 'mf' },
       { label: '🏦  Fixed deposit', value: 'fd' },
-      { label: '💼  PPF, EPF, NPS, gold, bonds, property, crypto…', value: 'other' }
+      { label: '🪙  Sovereign Gold Bond (SGB)', value: 'sgb' },
+      { label: '📜  Bond / NCD / G-sec / T-bill', value: 'bond' },
+      { label: '💼  PPF, EPF, NPS, gold, property, crypto…', value: 'other' }
     ], function (v) { openForm(v, null); });
   }
 
@@ -2346,15 +3589,18 @@
   // fopts (2.7.9): { isNew: true } opens a prefilled draft as a new holding (e.g. the renewed FD), { title }
   function openForm(type, h, fopts) {
     fopts = fopts || {};
+    if (h && C.isDebt(h)) type = h.subtype; // 2.14.6: an SGB / bond always opens its own form
+    if (type === 'sgb' || type === 'bond') return openDebtForm(type, h, fopts);
     var isNew = !h || !!fopts.isNew;
     h = h ? JSON.parse(JSON.stringify(h)) : { id: C.uid(), type: type, memberId: defaultFolderId(), source: 'Manual' };
     var prevFdStatus = h.fdStatus || '';
     var titles = { stock: 'stock', mf: 'mutual fund', fd: 'fixed deposit', other: 'investment' };
     openSheet(fopts.title || ((isNew ? 'Add ' : 'Edit ') + titles[type]), function (body) {
-      var x = fld('Folder (person · account)', '<select id="f_member">' + memberOptions(h.memberId) + '</select>');
+      var x = type === 'fd' ? fdHolderHtml(h, isNew) : fld('Folder (person · account)', '<select id="f_member">' + memberOptions(h.memberId) + '</select>');
       if (type === 'stock') {
         x += fld('Search company (NSE/BSE)', inp('f_search', '', 'search', 'placeholder="e.g. Reliance, TCS, HDFC Bank" autocomplete="off"') + '<div id="f_results"></div>');
-        x += '<div class="grid2">' + fld('Symbol', inp('f_symbol', h.symbol, 'text', 'autocapitalize="characters" placeholder="RELIANCE"')) + fld('Exchange', '<select id="f_exch"><option' + (h.exchange !== 'BSE' ? ' selected' : '') + '>NSE</option><option' + (h.exchange === 'BSE' ? ' selected' : '') + '>BSE</option></select>') + '</div>';
+        x += '<div class="grid2">' + fld('NSE symbol (Yahoo .NS)', inp('f_symbol', h.symbol, 'text', 'autocapitalize="characters" placeholder="RELIANCE"')) + fld('Exchange', '<select id="f_exch"><option' + (h.exchange !== 'BSE' ? ' selected' : '') + '>NSE</option><option' + (h.exchange === 'BSE' ? ' selected' : '') + '>BSE</option></select>') + '</div>';
+        x += '<div class="grid2">' + fld('BSE code (number)', inp('f_bse', h.bseCode || stockCodes(h).bseCode, 'text', 'inputmode="numeric" placeholder="6-digit number"')) + fld('BSE symbol (Yahoo .BO)', inp('f_bsesym', stockCodes(h).bseSym, 'text', 'autocapitalize="characters" placeholder="BSE symbol"')) + '</div><div class="grid2">' + fld('ISIN', inp('f_isin2', h.isin || stockCodes(h).isin, 'text', 'autocapitalize="characters" placeholder="12-character ISIN"')) + '</div>';
         x += fld('Company name', inp('f_name', h.name));
         x += fld('Position', '<div class="seg" id="f_pos"><button type="button" data-v="long" class="' + (h.position !== 'short' ? 'on' : '') + '">Long (bought)</button><button type="button" data-v="short" class="short ' + (h.position === 'short' ? 'on' : '') + '">Short (sold)</button></div>');
         x += fld('Listing status', '<select id="f_status">' + [['', 'Auto-detect'], ['listed', 'Listed (always in main list)'], ['unlisted', 'Unlisted'], ['delisted', 'Delisted'], ['suspended', 'Suspended'], ['zero', 'Zero / near-zero value']].map(function (o) { return '<option value="' + o[0] + '"' + ((h.status || '') === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select>');
@@ -2365,32 +3611,41 @@
         x += fld('Search scheme', inp('f_search', '', 'search', 'placeholder="e.g. Parag Parikh Flexi Cap Direct" autocomplete="off"') + '<div id="f_results"></div>');
         x += '<div class="grid2">' + fld('Scheme code', inp('f_code', h.schemeCode, 'text', 'inputmode="numeric"')) + fld('Units', inp('f_units', h.units, 'number', 'inputmode="decimal" step="any"')) + '</div>';
         x += fld('Scheme name', inp('f_name', h.name));
-        x += '<div class="grid2">' + fld('Amount invested (₹)', inp('f_inv', h.invested, 'number', 'inputmode="decimal" step="any"')) + fld('Start date', inp('f_date', h.buyDate, 'date')) + '</div>';
+        x += '<div class="grid2">' + fld('Folio number', inp('f_folio', h.folio || '', 'text', 'autocapitalize="characters" autocomplete="off" placeholder="e.g. 12345678/90"')) + fld('Broker / fund code', inp('f_msid', h.msId || '', 'text', 'autocapitalize="characters" placeholder="optional, e.g. 0P0001RK6R"')) + '</div>';
+        var defPlat = C.mfPlatform({ source: h.source }, member(h.memberId));
+        x += fld('Broker / distributor / platform', inp('f_mfb', h.mfBroker || '', 'text', 'list="mfbList" autocomplete="off" placeholder="' + esc(defPlat ? 'Default: ' + defPlat + ' (from the folder)' : 'e.g. Angel One, Zerodha Coin, IFA Planet, Direct · CAMS') + '"') + '<datalist id="mfbList">' + C.MF_PLATFORMS.map(function (b) { return '<option value="' + esc(b) + '">'; }).join('') + '</datalist><div class="hint">Leave empty to use the sub-folder\'s broker.</div>');
+        var mfBaseAmount = isFinite(+h.sipBaseInvested) ? +h.sipBaseInvested : h.invested;
+        x += '<div class="grid2">' + fld('Base amount invested (₹)', inp('f_inv', mfBaseAmount, 'number', 'inputmode="decimal" step="any"')) + fld('Initial investment date', inp('f_date', h.buyDate, 'date')) + '</div>';
+        x += '<div class="card soft mf-sip-box"><div class="row between"><div><b>Recurring SIP</b><div class="hint">Your initial investment stays as entered; SIP installments are added separately.</div></div><label class="switch"><input type="checkbox" id="f_sip_active"' + (h.sipActive ? ' checked' : '') + '><span></span></label></div>';
+        x += '<div id="f_sip_fields"' + (h.sipActive ? '' : ' hidden') + '><div class="grid2">' + fld('SIP amount per installment (₹)', inp('f_sip_amount', h.sipAmount, 'number', 'inputmode="decimal" step="any" min="1"')) + fld('First SIP date', inp('f_sip_date', h.sipStartDate, 'date')) + '</div>';
+        x += '<div class="grid2">' + fld('Frequency', '<select id="f_sip_frequency"><option value="weekly"' + (h.sipFrequency === 'weekly' ? ' selected' : '') + '>Weekly</option><option value="monthly"' + (h.sipFrequency !== 'weekly' ? ' selected' : '') + '>Monthly</option></select>') + fld('Duration (months)', inp('f_sip_duration', h.sipDurationMonths || '', 'number', 'inputmode="numeric" min="1" max="1200" step="1" placeholder="Until stopped"')) + '</div><div class="hint">Blank duration means continue until you switch SIP off. Due installments use the latest historical NAV on or before each scheduled date; updates run when the app is opened.</div></div></div>';
+        x += '<button type="button" class="btn sm ghost" id="f_sipcalc">Calculate SIP units from historical NAV</button><div class="hint" id="f_sipresult" aria-live="polite">Uses the latest available scheme NAV on or before the date. You can still enter units manually.</div>';
         x += '<div class="preview-box" id="f_prev"></div><br>';
       } else if (type === 'fd') {
         x += fdScanHtml(h);
         x += fld('Bank / institution', inp('f_bank', h.bank, 'text', 'placeholder="SBI, HDFC Bank, Post Office…"'));
-        if (isNew) x += '<div class="card soft fd-filing" id="fd_filing"></div>';
         x += '<div class="grid2">' + fld('Principal (₹)', inp('f_p', h.principal, 'number', 'inputmode="decimal" step="any"')) + fld('Interest rate (% p.a.)', inp('f_rate', h.rate, 'number', 'inputmode="decimal" step="any"')) + '</div>';
         x += '<div class="grid2">' + fld('Start date', inp('f_start', h.startDate || C.isoDate(new Date()), 'date')) + fld('Compounding', '<select id="f_comp">' + [['quarterly', 'Quarterly'], ['monthly', 'Monthly'], ['half-yearly', 'Half-yearly'], ['yearly', 'Yearly'], ['simple', 'Simple interest']].map(function (o) { return '<option value="' + o[0] + '"' + ((h.compounding || 'quarterly') === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select>') + '</div>';
         x += '<div class="grid2">' + fld('Tenure (months)', inp('f_tm', h.tenureMonths, 'number', 'inputmode="numeric"')) + fld('+ days', inp('f_td', h.tenureDays, 'number', 'inputmode="numeric"')) + '</div>';
         x += '<div class="grid2">' + fld('Maturity date (fills tenure)', inp('f_mdate', h.startDate ? (function () { var md = C.fdValue(h).maturityDate; return md ? isoDay(md) : ''; })() : '', 'date')) + fld('Maturity amount on receipt (₹)', inp('f_mamt', h.maturityAmount, 'number', 'inputmode="decimal" step="any" placeholder="optional"')) + '</div>';
         x += '<div class="grid2">' + fld('FD / receipt number', inp('f_fdno', h.fdNo, 'text', 'autocapitalize="characters"')) + fld('Notes', inp('f_notes', h.notes)) + '</div>';
-        x += '<div class="grid2">' + fld('Nominee', inp('f_nominee', h.nominee || '', 'text', 'autocapitalize="words" placeholder="blank if none"')) + '</div>';
+        x += '<div class="grid2">' + fld('Nominee', inp('f_nominee', h.nominee || '', 'text', 'autocapitalize="words" placeholder="blank if none"')) +
+          fld('Maturity instruction', '<select id="f_minstr">' + FD_INSTR.map(function (o) { return '<option value="' + o[0] + '"' + ((h.maturityInstr || '') === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select>') + '</div>';
+        if (!isNew) x += fdChainHtml(h);
         if (!isNew) {
           // 2.7.9: a matured FD that was paid out or renewed stops counting in net worth
           var fdMd = C.fdValue(h).maturityDate;
-          x += '<div class="grid2">' + fld('Status', '<select id="f_fdst">' + [['', 'Active (matured FDs stay active until redeemed)'], ['closed', 'Redeemed (paid out)'], ['renewed', 'Renewed']].map(function (o) { return '<option value="' + o[0] + '"' + ((h.fdStatus || '') === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select>') +
+          x += '<div class="grid2">' + fld('Status', '<select id="f_fdst">' + [['', 'Active (matured FDs stay active until redeemed)'], ['closed', 'Redeemed (paid out)'], ['renewed', 'Renewed']].map(function (o) { return '<option value="' + o[0] + '"' + ((C.fdRedeemed(h) ? 'closed' : (h.fdStatus || '')) === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select>') +
             fld('Redeemed / renewed on', inp('f_cdate', h.closedDate || (fdMd ? isoDay(fdMd) : ''), 'date')) + '</div>';
           x += '<p class="hint" style="margin-top:-6px">A matured FD stays in net worth (at its maturity value) until you mark it Redeemed or Renewed. Redeemed and renewed FDs are kept on the FDs screen under “Redeemed / renewed” but no longer count in net worth or any total.</p>';
         }
-        if (h.renewedFrom) x += '<p class="hint">Renewal of an earlier FD: principal = its maturity value, start = its maturity date. Check the new rate and tenure.</p>';
+        if (h.renewedFrom) x += '<p class="hint">Renewal of an earlier FD: principal = its maturity value, start = its maturity date. The new rate is read from the renewal advice or entered here; the earlier FD keeps its original rate.</p>';
         x += '<div class="row between toggle-row"><div><b>Maturity reminder</b><div class="hint">Dashboard alert' + ' and notification before it matures</div></div><label class="switch"><input type="checkbox" id="f_rem"' + (h.remind !== false ? ' checked' : '') + '><span></span></label></div>';
         if (!isNew) x += '<div class="row"><button type="button" class="btn ghost sm grow" id="fd_gcal">📅 Google Calendar</button><button type="button" class="btn ghost sm grow" id="fd_ics">📅 Calendar file (.ics)</button></div>';
         x += '<div class="preview-box" id="f_prev"></div><br>';
       } else {
         x += fld('Type', '<select id="f_sub">' + OTHER_TYPES.map(function (o) { return '<option value="' + o[0] + '"' + (h.subtype === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select>');
-        x += fld('Name / description', inp('f_name', h.name, 'text', 'placeholder="e.g. PPF – SBI, SGB 2023 Series II, Flat in Pune"'));
+        x += fld('Name / description', inp('f_name', h.name, 'text', 'placeholder="e.g. PPF – SBI, Gold coins, Flat in Pune"'));
         x += '<div class="grid2">' + fld('Invested (₹)', inp('f_inv', h.invested, 'number', 'inputmode="decimal" step="any"')) + fld('Current value (₹)', inp('f_cur', h.currentValue, 'number', 'inputmode="decimal" step="any"')) + '</div>';
         x += '<div class="grid2">' + fld('Date', inp('f_date', h.date, 'date')) + fld('Units / qty (optional)', inp('f_qty', h.qty, 'number', 'step="any"')) + '</div>';
         x += fld('Notes', inp('f_notes', h.notes));
@@ -2401,9 +3656,9 @@
       body.innerHTML = x;
       var g = function (id) { var e = $('#' + id, body); return e ? e.value.trim() : ''; };
       var pos = h.position || 'long';
-      var scanSt = { files: [], autoFile: type === 'fd' && isNew };
-      if (type === 'fd') bindFdScan(body, h, scanSt);
-      if (type === 'fd' && isNew) bindFdFiling(body, scanSt);
+      var scanSt = { files: [] };
+      var sipCalc = null;
+      if (type === 'fd') { bindFdHolder(body, h, scanSt); bindFdScan(body, h, scanSt); bindFdActs(body); if (fopts.scanFile && scanSt.handle) scanSt.handle(fopts.scanFile); }
 
       function preview() {
         var p = $('#f_prev', body); if (!p) return;
@@ -2412,7 +3667,10 @@
           // Rate blank but maturity amount known -> rate worked out; principal blank but rate + maturity amount known -> principal worked out.
           var P0 = +g('f_p'), R0 = +g('f_rate'), M0 = +g('f_mamt'), tmv = +g('f_tm'), tdv = +g('f_td'), comp = g('f_comp') || 'quarterly';
           var yrs = (tmv || 0) / 12 + (tdv || 0) / 365, note = '';
-          if (!(P0 > 0) && R0 > 0 && M0 > 0 && yrs > 0) { P0 = Math.round(M0 / C.fdAmountAt(1, R0, yrs, comp)); note = 'Principal worked out from the maturity amount: <b>' + C.fmtINR(P0, 0) + '</b> <button type="button" class="btn sm ghost" id="f_useP">Use it</button><br>'; }
+          // 2.19.18: principal blank -> worked out and put in the box straight away (marked, editable)
+          var pBox = $('#f_p', body);
+          if (pBox && pBox.dataset.auto === '1' && !(R0 > 0 && M0 > 0 && yrs > 0)) { pBox.value = ''; delete pBox.dataset.auto; P0 = 0; }
+          if ((!(P0 > 0) || (pBox && pBox.dataset.auto === '1')) && R0 > 0 && M0 > 0 && yrs > 0) { P0 = Math.round(M0 / C.fdAmountAt(1, R0, yrs, comp)); if (pBox) { pBox.value = P0; pBox.dataset.auto = '1'; if (!pBox._autoBound) { pBox._autoBound = 1; pBox.addEventListener('input', function (e) { if (e.isTrusted) delete pBox.dataset.auto; }); } } note = 'Principal worked out from the maturity amount: <b>' + C.fmtINR(P0, 0) + '</b> (filled in, edit if your receipt shows another)<br>'; }
           if (!(P0 > 0)) { p.innerHTML = 'Enter the principal (or the rate and maturity amount) to calculate the FD.'; return; }
           if (!g('f_start') || !yrs) { p.innerHTML = 'Add the start date and the tenure or maturity date to calculate maturity and interest.'; return; }
           var f = C.fdValue({ principal: P0, rate: R0, maturityAmount: M0, startDate: g('f_start'), tenureMonths: tmv, tenureDays: tdv, compounding: comp });
@@ -2442,6 +3700,9 @@
           clearTimeout(lookupT); lookupT = setTimeout(function () { fetchQuote(ys).then(function (q) { saveCache(); if (!g('f_name')) $('#f_name', body).value = q.name || ''; preview(); }).catch(function () { $('#f_prev', body).innerHTML += '<br><span class="loss">Could not find ' + esc(ys) + ' on Yahoo Finance.</span>'; }); }, 200);
         });
         bindSearch(body, function (q) {
+          // 2.19.12: instant search in the built-in BSE / NSE list; Yahoo only when nothing matches there
+          var loc = C.localStockSearch(q, 12);
+          if (loc.length) return Promise.resolve(loc.map(function (x) { return { title: x.name, sub: x.yahoo + (x.bseCode ? ' · BSE ' + x.bseCode : '') + ' · ' + x.isin, data: x }; }));
           return yahoo('/v1/finance/search?q=' + encodeURIComponent(q) + '&quotesCount=12&newsCount=0&lang=en-IN&region=IN').then(function (t) {
             var r = C.parseYahooSearch(t);
             var ind = r.filter(function (x) { return /\.(NS|BO)$/.test(x.yahoo); });
@@ -2449,34 +3710,123 @@
           });
         }, function (x) {
           $('#f_symbol', body).value = x.symbol; $('#f_exch', body).value = /\.BO$/.test(x.yahoo) ? 'BSE' : 'NSE'; $('#f_name', body).value = x.name;
+          if (x.bseCode && $('#f_bse', body)) $('#f_bse', body).value = x.bseCode;
+          if (x.isin && $('#f_isin2', body)) $('#f_isin2', body).value = x.isin;
+          var li = C.listedInfo(x.isin); if (li && $('#f_bsesym', body)) $('#f_bsesym', body).value = li.bseTicker || '';
           fetchQuote(x.yahoo).then(function () { saveCache(); preview(); }).catch(function () { });
           preview();
         });
       }
       if (type === 'mf') {
+        $('#f_sip_active', body).onchange = function () { $('#f_sip_fields', body).hidden = !this.checked; };
+        var clearSipCalc = function (changedId) {
+          var hadCalc = !!sipCalc || !!h.sipInstallment;
+          if (sipCalc && changedId !== 'f_units' && +g('f_units') === sipCalc.units) $('#f_units', body).value = '';
+          sipCalc = null;
+          delete h.sipInstallment; delete h.sipNav; delete h.sipNavDate;
+          if (hadCalc) {
+            var result = $('#f_sipresult', body);
+            if (result) result.textContent = 'Inputs changed; calculate the SIP units again to update them.';
+          }
+        };
         bindSearch(body, function (q) {
-          return httpGet('https://api.mfapi.in/mf/search?q=' + encodeURIComponent(q)).then(function (t) {
+          return mfSearchText(q).then(function (t) {
             return JSON.parse(t).slice(0, 40).map(function (x) { return { title: x.schemeName, sub: 'Code ' + x.schemeCode, data: x }; });
           });
         }, function (x) {
+          clearSipCalc('f_code');
           $('#f_code', body).value = x.schemeCode; $('#f_name', body).value = x.schemeName;
           fetchNav(String(x.schemeCode)).then(function () { saveCache(); preview(); }).catch(function () { });
         });
+        ['f_code', 'f_inv', 'f_date', 'f_units'].forEach(function (id) {
+          var input = $('#' + id, body);
+          input.addEventListener('input', function () { clearSipCalc(id); });
+        });
+        $('#f_sipcalc', body).onclick = function () {
+          var code = g('f_code'), amount = +g('f_inv'), date = g('f_date');
+          if (!code) return toast('Pick a mutual fund scheme first');
+          if (!(amount > 0)) return toast('Enter the SIP installment amount');
+          if (!C.parseDate(date)) return toast('Enter the SIP installment date');
+          if (date > istDayKey()) return toast('The SIP date cannot be in the future');
+          var button = $('#f_sipcalc', body), result = $('#f_sipresult', body);
+          button.disabled = true;
+          result.textContent = 'Fetching historical NAV…';
+          httpGet('https://api.mfapi.in/mf/' + encodeURIComponent(code)).then(function (text) {
+            if (!document.body.contains(body)) return;
+            if (g('f_code') !== code || +g('f_inv') !== amount || g('f_date') !== date) throw new Error('Inputs changed while NAV was loading');
+            var response = JSON.parse(text), nav = C.parseMfNavOnOrBefore(response && response.data, date);
+            if (!nav) throw new Error('No NAV is available on or before that date');
+            var units = amount / nav.nav;
+            if (!(units > 0) || !isFinite(units)) throw new Error('Could not calculate valid units');
+            $('#f_units', body).value = String(units);
+            sipCalc = { schemeCode: code, amount: amount, date: date, nav: nav.nav, navDate: nav.date, units: units };
+            result.textContent = 'NAV ' + C.fmtNum(nav.nav, 4) + ' on ' + C.fmtDate(nav.date) + ' · ' + C.fmtNum(units, 6) + ' units calculated.';
+            preview();
+          }).catch(function (e) {
+            if (!document.body.contains(body)) return;
+            result.textContent = 'Historical NAV lookup failed: ' + (e.message || 'unknown error');
+            toast('Could not calculate SIP units: ' + (e.message || 'historical NAV unavailable'));
+          }).then(function () {
+            if (document.body.contains(body)) button.disabled = false;
+          });
+        };
       }
       preview();
       $('#f_save', body).onclick = function () {
         h.memberId = g('f_member');
         if (type === 'stock') {
-          h.symbol = C.cleanSymbol(g('f_symbol')); h.exchange = g('f_exch'); h.name = g('f_name') || h.symbol; h.qty = +g('f_qty'); h.avgPrice = +g('f_avg'); h.buyDate = g('f_date'); h.position = pos; h.status = g('f_status') || '';
+          var bse2 = String(g('f_bse') || '').trim(), sym2 = C.cleanSymbol(g('f_symbol'));
+          if (sym2 !== h.symbol) h.symbolManual = true;
+          h.bseCode = bse2; h.isin = String(g('f_isin2') || '').trim().toUpperCase(); h.bseSymbol = C.cleanSymbol(g('f_bsesym') || '');
+          if (!sym2 && /^\d{6}$/.test(bse2)) { sym2 = bse2; }
+          h.symbol = sym2; h.exchange = /^\d{6}$/.test(sym2) ? 'BSE' : g('f_exch'); h.name = g('f_name') || h.symbol; h.qty = +g('f_qty'); h.avgPrice = +g('f_avg'); h.buyDate = g('f_date'); h.position = pos; h.status = g('f_status') || '';
           if (!h.symbol || !(h.qty > 0)) return toast('Symbol and quantity are required');
         } else if (type === 'mf') {
-          h.schemeCode = g('f_code'); h.name = g('f_name'); h.units = +g('f_units'); h.invested = +g('f_inv'); h.buyDate = g('f_date');
-          if (!h.schemeCode || !(h.units > 0)) return toast('Scheme and units are required');
+          var previousBaseInvested = isFinite(+h.sipBaseInvested) ? +h.sipBaseInvested : (+h.invested || 0);
+          var previousUnits = +h.units || 0;
+          var sipEntries = Array.isArray(h.sipContributions) ? h.sipContributions : [];
+          var sipAddedAmount = sipEntries.reduce(function (sum, entry) { return sum + (+entry.amount || 0); }, 0);
+          var sipAddedUnits = sipEntries.reduce(function (sum, entry) { return sum + (+entry.units || 0); }, 0);
+          var enteredBaseAmount = +g('f_inv'), sipEnabled = $('#f_sip_active', body).checked;
+          var hasSipAccounting = sipEnabled || isFinite(+h.sipBaseInvested) || sipEntries.length > 0;
+          h.schemeCode = g('f_code'); h.name = g('f_name'); h.units = +g('f_units'); h.invested = hasSipAccounting ? enteredBaseAmount + sipAddedAmount : enteredBaseAmount; h.buyDate = g('f_date');
+          if (sipCalc && sipCalc.schemeCode === h.schemeCode && sipCalc.amount === h.invested && sipCalc.date === h.buyDate && sipCalc.units === h.units) {
+            h.sipInstallment = true; h.sipNav = sipCalc.nav; h.sipNavDate = sipCalc.navDate;
+          }
+          h.sipActive = sipEnabled;
+          if (h.sipActive) {
+            if (!h.schemeCode) return toast('Choose the AMFI scheme code to enable automatic SIP units');
+            h.sipAmount = +g('f_sip_amount'); h.sipStartDate = g('f_sip_date'); h.sipFrequency = g('f_sip_frequency');
+            var durationText = g('f_sip_duration'), duration = durationText ? +durationText : 0;
+            if (!(h.sipAmount > 0) || !C.parseDate(h.sipStartDate)) return toast('Enter a valid SIP amount and first SIP date');
+            if (h.sipFrequency !== 'weekly' && h.sipFrequency !== 'monthly') return toast('Choose weekly or monthly SIP frequency');
+            if (durationText && (!(duration >= 1) || duration > 1200 || Math.floor(duration) !== duration)) return toast('SIP duration must be 1–1,200 months, or blank for until stopped');
+            h.sipDurationMonths = duration;
+            if (!isFinite(+h.sipBaseInvested) || enteredBaseAmount !== previousBaseInvested) h.sipBaseInvested = enteredBaseAmount;
+            if (!isFinite(+h.sipBaseUnits) || h.units !== previousUnits) h.sipBaseUnits = h.units - sipAddedUnits;
+          } else if (hasSipAccounting) {
+            h.sipBaseInvested = enteredBaseAmount;
+            h.sipBaseUnits = h.units - sipAddedUnits;
+          }
+          h.folio = g('f_folio').replace(/\s+/g, ''); if (!h.folio) delete h.folio;
+          var mfb = (g('f_mfb') || '').trim(), mfbC = mfb ? (C.canonPlatform(mfb) || mfb) : '';
+          if (mfbC && mfbC !== C.mfPlatform({ source: h.source }, member(h.memberId))) h.mfBroker = mfbC; else delete h.mfBroker; // empty or same as the folder = follow the folder
+          var msv = MFC ? MFC.normCode(g('f_msid')) : ''; if (msv && MFC.isMsCode(msv)) h.msId = msv; else if (!g('f_msid')) delete h.msId;
+          if ((!h.schemeCode && !h.msId) || !(h.units > 0)) return toast('Scheme and units are required');
+          if (h.msId && h.schemeCode) rememberMfCode(h.msId, h.schemeCode, h.name, 'user');
         } else if (type === 'fd') {
           h.bank = g('f_bank'); h.principal = +g('f_p'); h.rate = +g('f_rate'); h.startDate = g('f_start'); h.tenureMonths = +g('f_tm') || 0; h.tenureDays = +g('f_td') || 0; h.compounding = g('f_comp'); h.notes = g('f_notes'); h.fdNo = g('f_fdno'); h.nominee = (g('f_nominee') || '').trim(); h.maturityAmount = +g('f_mamt') || ''; h.remind = $('#f_rem', body).checked;
+          h.maturityInstr = g('f_minstr'); if (!h.maturityInstr) delete h.maturityInstr;
           if (!(h.principal > 0) && h.rate > 0 && h.maturityAmount > 0 && (h.tenureMonths || h.tenureDays)) h.principal = Math.round(h.maturityAmount / C.fdAmountAt(1, h.rate, h.tenureMonths / 12 + h.tenureDays / 365, h.compounding || 'quarterly'));
           if (!h.compounding) h.compounding = 'quarterly';
           if (!(h.principal > 0) || !(h.tenureMonths || h.tenureDays)) return toast('Principal and tenure (or maturity date) are required');
+          // 2.8.2: the FD goes under the holder's person (their FD folder, created when they have none)
+          var fpid = g('f_person');
+          if (!person(fpid)) return toast('Pick the holder (person) of this FD');
+          h.memberId = g('f_member') && g('f_member') !== '__newfd' && member(g('f_member')) ? g('f_member') : ensureFdFolder(fpid);
+          h.holderName = g('f_holder'); if (!h.holderName) delete h.holderName;
+          h.bankShort = FdGroup.bankShort(h.bank);
+          if (scanSt.aliasFor === fpid && h.holderName) addPersonAlias(fpid, h.holderName);
           if ($('#f_fdst', body)) {
             var fst = g('f_fdst');
             if (fst) { h.fdStatus = fst; h.closedDate = g('f_cdate') || h.closedDate || (function () { var md = C.fdValue(h).maturityDate; return md ? isoDay(md) : C.isoDate(new Date()); })(); }
@@ -2486,16 +3836,18 @@
           h.subtype = g('f_sub'); h.name = g('f_name'); h.invested = +g('f_inv') || 0; h.currentValue = g('f_cur') === '' ? '' : +g('f_cur'); h.date = g('f_date'); h.qty = g('f_qty') === '' ? '' : +g('f_qty'); h.notes = g('f_notes');
           if (!h.name && !h.invested) return toast('Add a name and amount');
         }
-        if (type === 'fd' && scanSt.fileFd) { var fdm = scanSt.fileFd(); if (fdm) h.memberId = fdm; } // 2.8.1 auto-filing (after validation)
         var i = S.holdings.findIndex(function (x) { return x.id === h.id; });
         if (i >= 0) S.holdings[i] = h; else S.holdings.push(h);
         save();
         while (sheetStack.length) closeTop();
         toast(isNew ? 'Added' : 'Saved');
         render(true);
+        if (type === 'mf' && h.sipActive) processMfSips(true);
         if (type === 'stock' || type === 'mf') refreshAll();
         if (type === 'fd') saveFdDocs(h, scanSt.files).then(function () { notifyDueFds(); });
-        if (type === 'fd' && h.renewedFrom) { var oldFd = S.holdings.filter(function (o) { return o.id === h.renewedFrom; })[0]; if (oldFd && isNew) { oldFd.renewedTo = h.id; if (!C.fdInactive(oldFd)) { oldFd.fdStatus = 'renewed'; oldFd.closedDate = h.startDate; } save(); render(true); } }
+        if (type === 'fd' && h.renewedFrom) { var oldFd = S.holdings.filter(function (o) { return o.id === h.renewedFrom; })[0]; if (oldFd && isNew) { oldFd.renewedTo = h.id; if (!C.fdInactive(oldFd)) { oldFd.fdStatus = 'renewed'; oldFd.closedDate = h.startDate; } save(); render(true); }
+          // 2.8.3: gentle nudge when the bank was told to auto-renew but no renewal advice copy is attached
+          if (isNew && !scanSt.files.length && !(h.renewalDocIds || []).length) setTimeout(function () { toast((oldFd && oldFd.maturityInstr === 'renew' ? 'Auto-renewed FD saved. ' : 'Renewed FD saved. ') + 'When the bank sends the renewal advice, attach it with 📎 on the FD.'); }, 1800); }
         if (type === 'fd' && h.fdStatus === 'renewed' && prevFdStatus !== 'renewed' && !h.renewedTo && !isNew) confirmBox('Add the renewed FD now? (same bank and folder, principal = maturity value)', function () { openRenewedFd(h.id); });
       };
       if ($('#f_del', body)) $('#f_del', body).onclick = function () { deleteHolding(h); };
@@ -2636,47 +3988,55 @@
   function readAsArrayBuffer(f) { return new Promise(function (res, rej) { var r = new FileReader(); r.onload = function () { res(r.result); }; r.onerror = function () { rej(r.error); }; r.readAsArrayBuffer(f); }); }
   function readAsText(f) { return new Promise(function (res, rej) { var r = new FileReader(); r.onload = function () { res(r.result); }; r.onerror = function () { rej(r.error); }; r.readAsText(f); }); }
 
+  // 2.14.8: ICICI Direct codes in a statement (ABGSHI, NIFTYAXIS…) become NSE symbols when an ICICI Breeze key's
+  // "Symbol map" (NSE symbol = ICICI code) lists them; unknown codes stay as they are and are still imported.
+  function breezeCodes(drafts) {
+    var rev = {};
+    try { liveKeys().forEach(function (k) { if (k.provider !== 'breeze' || !window.LiveData) return; var m = LiveData.codeMap(k); Object.keys(m).forEach(function (sym) { rev[m[sym]] = sym; }); }); } catch (e) { }
+    (drafts || []).forEach(function (d) { var c = C.cleanSymbol(d.symbol || ''); if (d.type === 'stock' && c && rev[c] && rev[c] !== c) { d.symbol = rev[c]; d.iciciCode = c; } });
+    return drafts || [];
+  }
+
   function importFile(f) {
     var name = (f.name || '').toLowerCase();
     toast('Reading ' + (f.name || 'file') + '…');
-    var p;
-    if (/\.pdf$/.test(name) || f.type === 'application/pdf') p = fileToText(f, function () { }).then(function (txt) {
-      var drafts = C.parsePlainText(txt);
-      return { drafts: drafts, source: f.name, rawText: txt, meta: C.textMeta(txt) };
-    });
-    else if (/^image\//.test(f.type) || /\.(jpe?g|png|webp|heic)$/.test(name)) p = fileToText(f, function (m) { toast(m); }).then(function (txt) {
-      return { drafts: C.parsePlainText(txt), source: f.name + ' · photo', rawText: txt, meta: C.textMeta(txt) };
-    });
-    else if (/\.(xlsx|xls|xlsm|ods)$/.test(name) || /sheet|excel/.test(f.type)) p = readAsArrayBuffer(f).then(function (buf) {
-      var wb = XLSX.read(buf, { type: 'array', cellDates: false });
-      var sheets = wb.SheetNames.map(function (n) { return { name: n, rows: XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: true, defval: '' }) }; });
-      // choose the sheet that gives the most holdings
-      var best = null;
-      sheets.forEach(function (s) { var t = C.tableAuto(s.rows); t.sheet = s; if (!best || t.drafts.length > best.drafts.length) best = t; });
-      return { drafts: best.drafts, table: best.sheet.rows, headerIdx: best.headerIdx, mapping: best.mapping, source: f.name + ' · ' + best.sheet.name, sheets: sheets, meta: C.sheetMeta(best.sheet.rows, best.headerIdx) };
-    });
-    else p = readAsText(f).then(function (text) {
-      var delim = C.detectDelimiter(text);
-      if (delim) {
-        var rows = C.parseCSV(text, delim), t = C.tableAuto(rows);
-        if (t.drafts.length) return { drafts: t.drafts, table: rows, headerIdx: t.headerIdx, mapping: t.mapping, source: f.name, meta: C.sheetMeta(rows, t.headerIdx) };
+    // 2.14.8: the file's bytes decide how it is read (an "xls" that is really CSV, UTF-16 text, a renamed xlsx…)
+    var p = readAsArrayBuffer(f).then(function (buf) {
+      var bytes = new Uint8Array(buf), fmt = C.sniffFormat(bytes);
+      var asPdf = fmt === 'pdf' || (fmt !== 'zip' && fmt !== 'xls' && (/\.pdf$/.test(name) || f.type === 'application/pdf'));
+      // a PDF under another name / type is handed to the PDF reader as a PDF
+      var pf = fmt === 'pdf' && !/\.pdf$/.test(name) && typeof File === 'function' ? new File([buf], (f.name || 'statement') + '.pdf', { type: 'application/pdf' }) : f;
+      if (asPdf) return fileToText(pf, function () { }).then(function (txt) {
+        return { drafts: C.parsePlainText(txt), source: f.name, rawText: txt, meta: C.textMeta(txt), format: 'PDF' };
+      });
+      if (fmt === 'image') return fileToText(f, function (m) { toast(m); }).then(function (txt) {
+        return { drafts: C.parsePlainText(txt), source: f.name + ' · photo', rawText: txt, meta: C.textMeta(txt), format: 'Photo' };
+      });
+      var rd = C.readImportBytes(bytes, window.XLSX);
+      if (rd.kind === 'sheet') {
+        var best = C.bestSheet(rd.sheets);
+        if (best && (best.drafts.length || rd.sheets.length > 1 || !rd.text)) {
+          var multi = rd.sheets.length > 1 || /^Excel/.test(rd.format);
+          return { drafts: breezeCodes(best.drafts), table: best.sheet.rows, headerIdx: best.headerIdx, mapping: best.mapping, source: f.name + (multi ? ' · ' + best.sheet.name : ''), sheets: multi ? rd.sheets : null, meta: C.sheetMeta(best.sheet.rows, best.headerIdx), format: rd.format };
+        }
       }
-      return { drafts: C.parsePlainText(text), source: f.name, rawText: text, meta: C.textMeta(text) };
+      var text = rd.text || '';
+      return { drafts: breezeCodes(C.parsePlainText(text)), source: f.name, rawText: text, meta: C.textMeta(text), format: rd.format };
     });
     p.then(function (res) {
-      // 2.8.2: for a table read only the lines above and incl. the header, so a stock symbol in the rows (GROWW, ANGELONE…)
-      // is never taken for the broker
-      var hIdx = typeof res.headerIdx === 'number' && res.headerIdx >= 0 ? res.headerIdx + 1 : 25;
-      var sample = res.rawText || (res.table || []).slice(0, hIdx).map(function (r) { return (r || []).join(' '); }).join('\n');
+      var sample = res.rawText || (res.table || []).slice(0, 25).map(function (r) { return (r || []).join(' '); }).join('\n');
       res.detected = C.detectSource(f.name, sample);
       res.fileName = f.name;
-      res.meta = res.meta || {};
-      var fm = C.fileMeta(f.name); if (fm.clientId && !res.meta.clientId) res.meta.clientId = fm.clientId;
-      var ka = C.knownAccount(res.meta.clientId);
-      if (ka) { if (!res.meta.holder) res.meta.holder = ka.holder; if (!res.detected) res.detected = ka.source; }
       if (!res.drafts.length && !res.table && !res.rawText) return toast('No holdings found in this file');
       if (res.drafts.some(function (d) { return d.memberName; })) return openPreview(res);
-      whoWhereStep(res, function (mid, src) { res.memberId = mid; res.detected = src; res.chosen = true; openPreview(res); });
+      // 2.14.2: a re-upload of the same demat account (BO ID / demat no., or trading code at that broker) goes straight to its sub-folder
+      var mt = C.matchAccount(S, res.meta || {}, res.detected);
+      if (mt.folder && (mt.folderBy === 'boid' || mt.folderBy === 'ucc')) {
+        res.memberId = mt.folder.id; res.detected = mt.folder.broker || res.detected; res.chosen = true;
+        res.acct = { pid: mt.person.id, mid: mt.folder.id, newPid: mt.person.id, why: mt.folderBy === 'boid' ? 'BO ID matches this sub-folder' : 'trading code matches this sub-folder' };
+        return openPreview(res);
+      }
+      whoWhereStep(res, function (sel) { res.acct = sel; res.memberId = sel.mid === '__new' ? '' : sel.mid; res.detected = sel.src; res.chosen = true; openPreview(res); });
     }).catch(function (e) { toast('Could not read file: ' + e.message); });
   }
 
@@ -2703,12 +4063,18 @@
   function openPreview(res) {
     var drafts = res.drafts.map(function (d) { d.include = true; return d; });
     var defaultMember = res.memberId || defaultFolderId();
+    // 2.16.1: a file with a holder-name (member) column goes to each holder's own folder by default
+    var fileSel = res.drafts.some(function (d) { return d.memberName; });
     var srcLabel0 = res.detected || '';
     var mode = res.pasted ? 'add' : 'sync';
-    var FIELDS = [['', '— ignore —'], ['symbol', 'Symbol'], ['name', 'Name'], ['isin', 'ISIN'], ['qty', 'Quantity / units'], ['avg', 'Avg price'], ['invested', 'Invested amount'], ['ltp', 'Current price'], ['value', 'Current value'], ['exchange', 'Exchange'], ['date', 'Date'], ['member', 'Member'], ['position', 'Long/short']];
+    // 2.14.2: account details read from the statement (holder, BO ID, DP, address, phone…): Create / Fill ticks at the top
+    var acct = openAcct(res);
+    if (acct && acct.mid === '__new') defaultMember = '__stmt';
+    var FIELDS = [['', '— ignore —'], ['symbol', 'Symbol'], ['name', 'Name'], ['isin', 'ISIN'], ['bseCode', 'BSE code'], ['folio', 'Folio no.'], ['schemeCode', 'AMFI scheme code'], ['qty', 'Quantity / units'], ['avg', 'Avg price'], ['invested', 'Invested amount'], ['ltp', 'Current price'], ['value', 'Current value'], ['date', 'Purchase date'], ['statementUnrealisedPnl', 'Unrealised P&L (statement)'], ['realizedPnl', 'Realised P&L'], ['exchange', 'Exchange'], ['member', 'Member'], ['position', 'Long/short']];
     openSheet('Review import' + (res.fileName ? ' · ' + res.fileName : ''), function (body, entry) {
       function draw() {
-        var x = '<div class="hint" style="margin-bottom:10px">Source: ' + esc(res.source) + ' · ' + drafts.length + ' rows found. Check every row before saving: fix symbols, quantities and prices, untick rows to skip.</div>';
+        var x = '<div class="hint" style="margin-bottom:10px">Source: ' + esc(res.source) + (res.format ? ' · read as ' + esc(res.format) : '') + ' · ' + drafts.length + ' rows found. Check every row before saving: fix symbols, quantities and prices, untick rows to skip.</div>';
+        if (acct) { acctRows(acct, srcLabel0); x += acctCardHtml(acct, srcLabel0); }
         if (res.sheets && res.sheets.length > 1) {
           x += fld('Sheet', '<select id="p_sheet">' + res.sheets.map(function (s, i) { return '<option value="' + i + '"' + (res.source.indexOf(' · ' + s.name) > 0 ? ' selected' : '') + '>' + esc(s.name) + '</option>'; }).join('') + '</select>');
         }
@@ -2724,22 +4090,27 @@
         }
         var anyMemberCol = drafts.some(function (d) { return d.memberName; });
         var known = C.brokerLabels().concat(S.holdings.map(function (h) { return h.source; })).filter(function (v, i, a) { return v && a.indexOf(v) === i; });
-        x += '<div class="card soft import-target"><div class="grid2">' + fld('Main name › sub-folder', '<select id="p_member">' + memberOptions(defaultMember) + (anyMemberCol ? '<option value="__file">Use "member" column from file (exact holder names; old names find their sub-folder)</option>' : '') + '<option value="__new">+ New sub-folder / main name…</option></select>');
+        x += '<div class="card soft import-target"><div class="grid2">' + fld('Main name › sub-folder', '<select id="p_member">' + (acct && acct.mid === '__new' ? '<option value="__stmt"' + (defaultMember === '__stmt' ? ' selected' : '') + '>＋ New: ' + esc(acctNewLabel(acct, srcLabel0)) + ' (from statement)</option>' : '') + memberOptions(defaultMember) + (anyMemberCol ? '<option value="__file"' + (fileSel ? ' selected' : '') + '>Use "member" column from file (exact holder names; old names find their sub-folder)</option>' : '') + '<option value="__new">+ New sub-folder / main name…</option></select>');
         x += fld('Source (broker / account)' + (res.detected ? ' <span class="badge pos">detected</span>' : ''), inp('p_source', srcLabel0, 'text', 'list="srcList" placeholder="e.g. Angel One, Zerodha, CAMS"') + '<datalist id="srcList">' + known.map(function (k) { return '<option value="' + esc(k) + '">'; }).join('') + '</datalist>') + '</div>';
         x += fld('How to import', '<div class="seg" id="p_mode"><button type="button" data-v="sync" class="' + (mode === 'sync' ? 'on' : '') + '">Sync (replace this source)</button><button type="button" data-v="add" class="' + (mode === 'add' ? 'on' : '') + '">Add only</button></div>');
         x += '<p class="hint" style="margin:0">' + (mode === 'sync' ? 'Sync makes this folder match the file for this source: sold holdings are removed, quantities / avg prices updated, new ones added. Holdings from other brokers are not touched. You will see a preview first.' : 'Add only: rows are added; nothing is removed or updated.') + '</p></div>';
         x += '<div class="row" style="gap:8px;margin-bottom:10px;flex-wrap:wrap"><button class="btn sm ghost" id="p_resolve">🔎 Find symbols / scheme codes online</button><button class="btn sm ghost" id="p_addrow">+ Row</button><button class="btn sm ghost" id="p_all">Toggle all</button></div>';
-        x += '<div class="tbl-wrap cardwrap"><table class="tbl cardify edit"><thead><tr><th>✓</th><th>Type</th><th>Symbol / code</th><th>Name</th><th>Qty / units</th><th>Avg price</th><th>Exch</th><th>Side</th><th>Date</th></tr></thead><tbody>';
+        x += '<div class="tbl-wrap cardwrap"><table class="tbl cardify edit"><thead><tr><th>✓</th><th>Type</th><th>Symbol / code</th><th>ISIN</th><th>BSE code</th><th>Name</th><th>Qty / units</th><th>Avg price</th><th>Exch</th><th>Side</th><th>Folio</th><th>Purchase date</th><th>Statement unrealised</th><th>Realised P&amp;L</th></tr></thead><tbody>';
         drafts.forEach(function (d, i) {
           x += '<tr class="' + (d.include ? '' : 'off') + '" data-r="' + i + '"><td class="ck" data-label="Include"><input type="checkbox" data-k="include"' + (d.include ? ' checked' : '') + '></td>';
           x += '<td data-label="Type"><select data-k="type"><option value="stock"' + (d.type === 'stock' ? ' selected' : '') + '>Stock</option><option value="mf"' + (d.type === 'mf' ? ' selected' : '') + '>MF</option></select></td>';
-          x += '<td data-label="Symbol / code"><input data-k="' + (d.type === 'mf' ? 'schemeCode' : 'symbol') + '" value="' + esc(d.type === 'mf' ? (d.schemeCode || '') : d.symbol) + '" placeholder="' + (d.isin ? esc(d.isin) : '') + '" style="min-width:100px"></td>';
+          x += '<td data-label="Symbol / code"><input data-k="' + (d.type === 'mf' ? 'schemeCode' : 'symbol') + '" value="' + esc(d.type === 'mf' ? (d.schemeCode || '') : d.symbol) + '" placeholder="' + esc(d.msId || d.isin || '') + '" style="min-width:100px">' + (d.msId ? '<small class="muted">fund code ' + esc(d.msId) + (d.schemeCode ? '' : ' · scheme looked up') + '</small>' : '') + onlineBadge(d) + '</td>';
+          x += '<td data-label="ISIN"><input data-k="isin" value="' + esc(d.isin || '') + '" style="min-width:120px"></td>';
+          x += '<td data-label="BSE code"><input data-k="bseCode" value="' + esc(d.bseCode || '') + '" style="min-width:80px"></td>';
           x += '<td data-label="Name" class="wide-cell"><input data-k="name" value="' + esc(d.name) + '" style="min-width:150px"></td>';
           x += '<td data-label="Qty / units"><input data-k="qty" type="number" step="any" value="' + esc(d.qty) + '"></td>';
           x += '<td data-label="Avg price"><input data-k="avgPrice" type="number" step="any" value="' + esc(d.avgPrice || '') + '" placeholder="' + (d.ltp ? 'LTP ' + d.ltp : '') + '"></td>';
           x += '<td data-label="Exch"><select data-k="exchange"><option' + (d.exchange !== 'BSE' ? ' selected' : '') + '>NSE</option><option' + (d.exchange === 'BSE' ? ' selected' : '') + '>BSE</option></select></td>';
           x += '<td data-label="Side"><select data-k="position"><option value="long"' + (d.position !== 'short' ? ' selected' : '') + '>Long</option><option value="short"' + (d.position === 'short' ? ' selected' : '') + '>Short</option></select></td>';
-          x += '<td data-label="Date"><input data-k="date" type="date" value="' + esc(d.date) + '"></td></tr>';
+          x += '<td data-label="Folio">' + (d.type === 'mf' ? '<input data-k="folio" value="' + esc(d.folio || '') + '" placeholder="folio no." style="min-width:90px">' : '<span class="muted">—</span>') + '</td>';
+          x += '<td data-label="Purchase date"><input data-k="date" type="date" value="' + esc(d.date) + '"></td>';
+          x += '<td data-label="Statement unrealised P&amp;L"><input data-k="statementUnrealisedPnl" type="number" step="any" value="' + esc(d.statementUnrealisedPnl !== null && d.statementUnrealisedPnl !== undefined && isFinite(+d.statementUnrealisedPnl) ? d.statementUnrealisedPnl : '') + '"></td>';
+          x += '<td data-label="Realised P&amp;L"><input data-k="realizedPnl" type="number" step="any" value="' + esc(d.realizedPnl !== null && d.realizedPnl !== undefined && isFinite(+d.realizedPnl) ? d.realizedPnl : '') + '"></td></tr>';
         });
         x += '</tbody></table></div>';
         if (!drafts.length) x += '<div class="card hint">No holding rows recognised automatically.' + (res.rawText ? ' Text extracted from the file is shown below; you can copy lines into the Paste box, or map columns above.' : '') + '</div>';
@@ -2757,7 +4128,7 @@
             inpEl.onchange = function () {
               var k = inpEl.getAttribute('data-k');
               if (k === 'include') { d.include = inpEl.checked; tr.classList.toggle('off', !d.include); updateCount(); return; }
-              d[k] = (k === 'qty' || k === 'avgPrice') ? +inpEl.value : inpEl.value;
+              d[k] = (k === 'qty' || k === 'avgPrice') ? +inpEl.value : ((k === 'realizedPnl' || k === 'statementUnrealisedPnl') ? (inpEl.value === '' ? null : +inpEl.value) : inpEl.value);
               if (k === 'type') draw();
             };
           });
@@ -2768,47 +4139,109 @@
         if ($('#p_sheet', body)) $('#p_sheet', body).onchange = function () {
           var s = res.sheets[+$('#p_sheet', body).value], t = C.tableAuto(s.rows);
           res.table = s.rows; res.headerIdx = t.headerIdx; res.mapping = t.mapping; res.source = res.source.split(' · ')[0] + ' · ' + s.name;
-          drafts = t.drafts.map(function (d) { d.include = true; return d; }); draw();
+          drafts = breezeCodes(t.drafts).map(function (d) { d.include = true; return d; }); draw();
         };
-        $('#p_addrow', body).onclick = function () { drafts.push({ include: true, type: 'stock', symbol: '', name: '', qty: 0, avgPrice: 0, exchange: 'NSE', position: 'long', date: '' }); draw(); };
+        $('#p_addrow', body).onclick = function () { drafts.push({ include: true, type: 'stock', symbol: '', name: '', isin: '', bseCode: '', qty: 0, avgPrice: 0, exchange: 'NSE', position: 'long', date: '', statementUnrealisedPnl: null, realizedPnl: null }); draw(); };
         $('#p_all', body).onclick = function () { var on = !drafts.every(function (d) { return d.include; }); drafts.forEach(function (d) { d.include = on; }); draw(); };
         $('#p_resolve', body).onclick = resolveAll;
         $('#p_save', body).onclick = saveAll;
         $$('#p_mode button', body).forEach(function (b) { b.onclick = function () { keepTop(); mode = b.getAttribute('data-v'); draw(); }; });
         $('#p_source', body).oninput = function () { srcLabel0 = this.value; };
+        $('#p_source', body).onchange = function () { srcLabel0 = this.value.trim(); if (acct) { acctRead(acct, body); draw(); } };
         $('#p_member', body).onchange = function () {
-          if (this.value === '__new') { this.value = defaultMember; memberForm(null, function (m) { defaultMember = m.id; draw(); }); }
-          else if (this.value !== '__file') defaultMember = this.value;
+          fileSel = this.value === '__file';
+          if (this.value === '__new') { fileSel = false; this.value = defaultMember; memberForm(null, function (m) { defaultMember = m.id; if (acct) { acctRead(acct, body); acct.mid = m.id; acct.pid = m.personId; } draw(); }); }
+          else if (this.value !== '__file') {
+            defaultMember = this.value;
+            if (acct) { acctRead(acct, body); if (this.value === '__stmt') { acct.mid = '__new'; acct.pid = acct.newPid; } else { acct.mid = this.value; acct.pid = (member(this.value) || {}).personId; } draw(); }
+          }
         };
+        if (acct) acctBind(acct, body);
       }
-      function needsLookup(d) { return d.include && ((d.type === 'stock' && (!d.symbol || /\s/.test(d.symbol))) || (d.type === 'mf' && !d.schemeCode)); }
+      function searchMore(d) {
+        if (d._k >= d._qs.length) return Promise.resolve();
+        var q = d._qs[d._k++];
+        return yahoo('/v1/finance/search?q=' + encodeURIComponent(q) + '&quotesCount=6&newsCount=0').then(function (t) {
+          C.parseYahooSearch(t).filter(function (x) { return /\.(NS|BO)$/.test(x.yahoo); }).forEach(function (x) { if (!d._cands.some(function (c) { return c.yahoo === x.yahoo; })) d._cands.push(x); });
+        }).catch(function () { }).then(function () { return d._cands.length ? null : searchMore(d); });
+      }
+      function checkPrices(rows) {
+        rows = rows.filter(function (d) { return d.type === 'stock' && d._cands && !C.debtKind(d); });
+        var syms = {}; rows.forEach(function (d) { if (d.ltp > 0) d._cands.slice(0, 6).forEach(function (c) { syms[c.yahoo] = 1; }); });
+        var list = Object.keys(syms), batches = [], prices = {};
+        for (var b = 0; b < list.length; b += 20) batches.push(list.slice(b, b + 20));
+        return pool(batches, 2, function (bt) { return sparkBatch(bt).then(function (m) { Object.keys(m || {}).forEach(function (k) { if (m[k] && m[k].price > 0) prices[k] = m[k].price; }); }).catch(function () { }); }).then(function () {
+          rows.forEach(function (d) {
+            var r = C.pickByPrice(d._cands, prices, d.ltp), pick = r.pick;
+            d.online = r.status; d.onlinePrice = pick ? prices[pick.yahoo] : null;
+            if (pick) { d.symbol = pick.symbol; d.exchange = /\.BO$/.test(pick.yahoo) ? 'BSE' : 'NSE'; d.onlineName = pick.name; if (!d.name) d.name = pick.name; }
+            else if (d.symbol && !C.isIsin(d.symbol) && r.status !== 'name') d.symbol = '';
+            // a row the statement's own numbers did not confirm, and that is not a listed share, is not imported by default
+            if ((r.status === 'none' || r.status === 'price') && !d.verified) d.include = false;
+          });
+        });
+      }
+      function onlineBadge(d) {
+        var dk = d.type === 'stock' ? C.debtKind(d) : '';
+        if (dk) return '<small class="badge pos" title="Saved under ' + (dk === 'sgb' ? 'SGBs' : 'Bonds') + '">' + (dk === 'sgb' ? '🪙 SGB' : '📜 Bond') + '</small>';
+        if (d.type !== 'stock' || !d.online) return '';
+        if (d.online === 'ok') return '<small class="badge pos" title="' + esc(d.onlineName || '') + '">✓ listed share' + (d.onlinePrice ? ' · live ₹' + esc(C.fmtNum(d.onlinePrice, 2)) : '') + '</small>';
+        if (d.online === 'name') return '<small class="badge" title="' + esc(d.onlineName || '') + '">found online</small>';
+        if (d.online === 'price') return '<small class="badge neg">⚠ price does not match any listed share</small>';
+        return '<small class="badge neg">⚠ not found online' + (d.verified ? ' (maybe delisted / suspended)' : ' — not a share?') + '</small>';
+      }
+      function needsLookup(d) { return d.include && ((d.type === 'stock' && !C.debtKind(d) && (!d.symbol || /\s/.test(d.symbol))) || (d.type === 'mf' && !d.schemeCode)); }
       function updateCount() { var b = $('#p_save', body); if (b) b.textContent = 'Review changes (' + drafts.filter(function (d) { return d.include; }).length + ' rows) ›'; }
-      function remap() { drafts = C.tableToDrafts(res.table, res.headerIdx, res.mapping).map(function (d) { d.include = true; return d; }); draw(); }
+      function remap() { drafts = breezeCodes(C.tableToDrafts(res.table, res.headerIdx, res.mapping)).map(function (d) { d.include = true; return d; }); draw(); }
+      // MF name -> scheme code: same plan (Direct / Regular) and option (Growth / IDCW) as the name says
+      function mfNameResolve(d) {
+        var q = (d.name || '').replace(/\(.*?\)/g, ' ').replace(/[-–]/g, ' ').replace(/\s+/g, ' ').trim().split(' ').slice(0, 6).join(' ');
+        return mfSearchText(q).then(function (t) {
+          var r = JSON.parse(t);
+          var direct = /direct/i.test(d.name), growth = !/idcw|dividend|\bdiv\b/i.test(d.name);
+          var pick = r.filter(function (x) { return (/direct/i.test(x.schemeName) === direct) && (/growth/i.test(x.schemeName) === growth); })[0] || r[0];
+          if (pick) { d.schemeCode = String(pick.schemeCode); d.name = pick.schemeName; }
+        });
+      }
       function resolveAll() {
         var btn = $('#p_resolve', body); btn.disabled = true; btn.textContent = 'Searching…';
-        var todo = drafts.filter(function (d) { return d.include && ((d.type === 'stock' && (!d.symbol || /\s/.test(d.symbol))) || (d.type === 'mf' && !d.schemeCode)); });
+        var todo = drafts.filter(function (d) { return d.include && ((d.type === 'stock' && !C.debtKind(d) && (!d.symbol || /\s/.test(d.symbol) || C.isIsin(d.symbol))) || (d.type === 'mf' && !d.schemeCode)); });
         pool(todo, 3, function (d) {
-          if (d.type === 'mf') {
-            var q = (d.name || '').replace(/\(.*?\)/g, ' ').replace(/[-–]/g, ' ').replace(/\s+/g, ' ').trim().split(' ').slice(0, 6).join(' ');
-            return httpGet('https://api.mfapi.in/mf/search?q=' + encodeURIComponent(q)).then(function (t) {
-              var r = JSON.parse(t);
-              var direct = /direct/i.test(d.name), growth = !/idcw|dividend/i.test(d.name);
-              var pick = r.filter(function (x) { return (/direct/i.test(x.schemeName) === direct) && (/growth/i.test(x.schemeName) === growth); })[0] || r[0];
-              if (pick) { d.schemeCode = String(pick.schemeCode); d.name = pick.schemeName; }
-            });
+          if (d.type === 'mf' && d.msId && !d.schemeCode) {
+            var hit = MFC.lookup(d.msId, mfMap());
+            if (hit) { d.schemeCode = hit.code; if (!d.name || d.name.length < 6) d.name = hit.name; return Promise.resolve(); }
+            var nmP = d.name && d.name.length > 6 ? Promise.resolve(d.name) : yahoo('/v1/finance/search?q=' + encodeURIComponent(d.msId) + '&quotesCount=3&newsCount=0').then(function (t) { var qq = (JSON.parse(t).quotes || [])[0]; return qq ? (qq.longname || qq.shortname || '') : ''; });
+            return nmP.then(function (nm) {
+              if (!nm) return;
+              if (!d.name) d.name = MFC.expandName(nm);
+              return mfSearchText(MFC.searchQuery(nm)).then(function (t) { var pk = MFC.pickScheme(JSON.parse(t), nm); if (pk && pk.sure) { d.schemeCode = pk.schemeCode; d.name = pk.schemeName; rememberMfCode(d.msId, pk.schemeCode, pk.schemeName, 'auto'); } });
+            }).catch(function () { });
           }
-          var q2 = d.isin || d.name || d.symbol;
-          return yahoo('/v1/finance/search?q=' + encodeURIComponent(q2) + '&quotesCount=6&newsCount=0').then(function (t) {
-            var r = C.parseYahooSearch(t).filter(function (x) { return /\.(NS|BO)$/.test(x.yahoo); });
-            if (!r.length && d.isin && d.name) return yahoo('/v1/finance/search?q=' + encodeURIComponent(d.name.split(' ').slice(0, 3).join(' ')) + '&quotesCount=6&newsCount=0').then(function (t2) { return C.parseYahooSearch(t2).filter(function (x) { return /\.(NS|BO)$/.test(x.yahoo); }); });
-            return r;
-          }).then(function (r) {
-            var pick = r.filter(function (x) { return /\.NS$/.test(x.yahoo); })[0] || r[0];
-            if (pick) { d.symbol = pick.symbol; d.exchange = /\.BO$/.test(pick.yahoo) ? 'BSE' : 'NSE'; if (!d.name) d.name = pick.name; }
-          });
+          if (d.type === 'mf' && d.isin && window.MFLIST) {
+            var dIsin = d;
+            return window.MFLIST.load().then(function () { var hi = window.MFLIST.byIsin(dIsin.isin); if (hi) { dIsin.schemeCode = String(hi.schemeCode); dIsin.name = hi.schemeName; return; } return mfNameResolve(dIsin); }, function () { return mfNameResolve(dIsin); });
+          }
+          if (d.type === 'mf') return mfNameResolve(d);
+          // 2.14.3: online check, step 1 (per row): search by ISIN, then by name (full, first 3, first 2 words); stop at
+          // the first search that finds listed NSE / BSE shares. Prices are fetched in one batch afterwards (step 2).
+          var nm0 = String(d.name || '').replace(/[()]/g, ' ').replace(/\s+/g, ' ').trim(), qs = [];
+          if (d.isin) qs.push(d.isin);
+          if (nm0) { qs.push(nm0); var w = nm0.split(' '); if (w.length > 3) qs.push(w.slice(0, 3).join(' ')); if (w.length > 2) qs.push(w.slice(0, 2).join(' ')); }
+          // a name with '&' (LARSEN & TOUBR) is also searched without it, in case a relay splits the query at '&'
+          if (/&/.test(nm0)) qs.splice(d.isin ? 2 : 1, 0, nm0.replace(/\s*&\s*/g, ' '));
+          if (!qs.length && d.symbol) qs.push(d.symbol);
+          d._qs = qs; d._k = 0; d._cands = [];
+          return searchMore(d);
+        }).then(function () { return checkPrices(todo); }).then(function () {
+          // step 3: rows whose price matched nothing get one more search with the shorter names, then a second price check
+          var again = todo.filter(function (d) { return d.type === 'stock' && (d.online === 'price' || d.online === 'none') && d._k < (d._qs || []).length; });
+          if (!again.length) return;
+          return pool(again, 3, searchMore).then(function () { return checkPrices(again); });
         }).then(function () {
-          var miss = todo.filter(function (d) { return d.type === 'mf' ? !d.schemeCode : !d.symbol; }).length;
-          toast(miss ? (todo.length - miss) + ' found, ' + miss + ' need manual entry' : 'All symbols found');
+        
+          var miss = todo.filter(function (d) { return d.type === 'mf' ? !d.schemeCode && !d.msId : (!d.symbol || C.isIsin(d.symbol)); }).length;
+          var bad = todo.filter(function (d) { return d.type === 'stock' && (d.online === 'none' || d.online === 'price'); }).length;
+          toast(miss ? (todo.length - miss) + ' found, ' + miss + ' need manual entry' + (bad ? ' (' + bad + ' not found online, check)' : '') : 'All symbols found and checked online');
           draw();
         });
       }
@@ -2817,12 +4250,22 @@
         var sel = $('#p_member', body).value, source = $('#p_source', body).value.trim().replace(/\s+/g, ' ');
         if (!source) return toast('Enter the source (broker / account) of this statement');
         if (sel === '__new') return toast('Choose a folder');
+        if (acct && sel !== '__file') {
+          acctRead(acct, body);
+          var made = acctCommit(acct, sel, source);
+          if (made.error) return toast(made.error);
+          sel = made.mid; defaultMember = sel;
+          if (made.created || made.filled) { save(); draw(); toast(made.note); }
+        }
         var groups = {}, order = [];
         // rows whose symbol could not be found: keep them under a name-based code, valued at the statement price
         drafts.forEach(function (d) {
           if (d.include && d.type === 'stock' && !C.cleanSymbol(d.symbol || '') && (d.name || d.isin)) {
             d.symbol = d.isin || String(d.name).toUpperCase().replace(/[^A-Z0-9]+/g, '').slice(0, 20);
             d.symGuess = 1;
+            // 2.14.3: two different shares with the same short name (TATA MOTORS at 429 and at 270) stay two rows
+            var base = d.symbol, k = 2;
+            while (drafts.some(function (o) { return o !== d && o.include && o.symGuess && o.symbol === d.symbol && o.ltp !== d.ltp; })) d.symbol = base.slice(0, 18) + '-' + (k++);
           }
         });
         drafts.forEach(function (d) {
@@ -2867,46 +4310,55 @@
   // ---------------- settings (menu of popups) ----------------
   function renderSettings(el) {
     var rows = [
+      ['theme', '🎨', 'Theme', 'Colour, grid / layout, navigation, font, pattern, style · now ' + themeSummary()],
+      ['account', '☁️', 'Account & Google Drive sync', acctStatus()],
+      ['downloads', '⬇️', 'Downloads · PDF & Excel (NEW)', 'Detailed family profile, statements, charts / data-only PDFs and multi-sheet Excel workbook'],
       ['family', '👪', 'Persons & folders', (S.persons || []).length + ' persons · ' + S.members.length + ' folders'],
       ['manage', '👥', 'Manage profiles', 'Add, delete, move or reorder main names and sub-folders'],
       ['check', '🩺', 'Check accounts', 'Every sub-folder with broker, holdings and issues'],
       ['nottrading', '💤', 'Not trading', 'Held stocks with no price, no trade for ' + A.NT_DAYS + ' days or zero volume · move them to a sub-folder'],
       ['newlist', '🆕', 'New listings', 'Stocks you hold that listed in the last 12 months'],
       ['sidepanel', '📌', 'Side panel (shortcuts)', S.settings.sidePanel ? 'On · ' + spItems().filter(Boolean).length + ' of 5 slots used' : 'Off · 5 quick shortcuts on the side of the screen'],
+      ['codes', '🏷️', 'ISIN & BSE codes', (function () { var n = S.holdings.filter(C.needsCodes).length; return n ? n + ' stocks missing a code · tap to fill from BSE online' : 'Every stock has ISIN and BSE code'; })()],
       ['brokers', '🏦', 'Brokers, banks & accounts', 'Fix which broker / bank each account is with · add new ones'],
+      ['ticker', '📡', 'Live ticker', 'Moving ticker on / off and speed · gold ₹, silver ₹, NCDEX pepper futures & spot'],
       ['prices', '⚡', 'Live prices & data sources', S.settings.liveExchange ? 'NSE / BSE first, Yahoo fallback' : 'Yahoo only (~15 min delayed)'],
       ['security', '🔒', 'Security, PIN & fingerprint', S.settings.pin ? 'PIN on' + (window.Secure && Secure.bio.enrolled() ? ' · fingerprint / Face ID on' : '') + (S.settings.lockOnOpen ? ' · locks when opened' : ' · required for profiles') : 'No PIN set'],
       ['apikeys', '🔑', 'API keys & live data', apiKeysSummary()],
-      ['appearance', '🎨', 'Appearance & behaviour', layoutInfo(S.settings.layout)[1] + ' layout · ' + themeInfo(S.settings.theme)[1] + ' theme · asks before exit' + (S.settings.autoRefresh ? ' · auto-refresh on' : '')],
+      ['appearance', '⚙️', 'Behaviour', 'Back button, side panel' + (S.settings.autoRefresh ? ' · auto-refresh on' : ' · auto-refresh off')],
       ['reminders', '⏰', 'FD maturity reminders', remCfg().on ? remCfg().days.map(function (d) { return d ? d + ' d' : 'same day'; }).join(', ') + ' before' + (remCfg().notify ? ' · notifications on' : '') : 'Off'],
       ['update', '🔄', 'Check for updates', updateInfo ? 'Version ' + updateInfo.version + ' available · tap to update' : 'Installed ' + APP_VERSION],
       ['backup', '💾', 'Privacy, backup & restore', 'Encrypted backup file · Dropbox (your own app folder)' + (dbxConnected() ? ' · connected' : '')],
       ['install', '⬇', 'Install app', isStandalone() ? 'Installed' : 'Phone home screen or PC app'],
-      ['about', 'ℹ️', 'About', 'Dugar Portfolio ' + APP_VERSION]
+      ['about', 'ℹ️', 'About', APP_NAME + ' ' + APP_VERSION]
     ];
-    var x = '<div class="card set-themes"><div class="row between"><h3 style="margin:0">🎨 Themes</h3><button type="button" class="btn sm ghost" id="setThMore">All themes ›</button></div><div class="mt">' + themesPickerHtml() + '</div></div>';
-    x += '<div class="card menu-list">' + rows.map(function (r) {
+    var x = '<div class="card menu-list">' + rows.map(function (r) {
       var pd = SET_DEST[r[0]];
       return '<button type="button" class="menu-row" data-set="' + r[0] + '"><span class="mr-ic">' + r[1] + '</span><span class="grow"><b>' + esc(r[2]) + '</b><small>' + esc(r[3]) + '</small></span>' + (pd ? pinHtml(pd) : '') + '<span class="muted">›</span></button>';
     }).join('') + '</div>';
-    x += '<div class="card hint">🔒 All portfolio data, profiles and documents are stored only in this browser on this device. Nothing is uploaded unless you turn on Dropbox backup (encrypted on this device first, into your own private app folder). API keys are encrypted here and sent only to the provider / relay you set for them.</div>';
+    x += debtSettingsHtml(); // 2.14.6: Show SGBs / Show Bonds
+    x += '<div class="card hint">🔒 All portfolio data, profiles and documents are stored only in this browser on this device. Nothing is uploaded unless you turn on an account with Google Drive sync or Dropbox backup (both encrypted on this device first, into your own private app folder). API keys are encrypted here and sent only to the provider / relay you set for them.</div>';
     x += '<button class="btn danger block" id="wipe">Delete all data on this device</button>';
     el.innerHTML = x;
     bindPins(el);
-    bindThemesPicker(el, function () { render(true); });
-    $('#setThMore', el).onclick = function () { setTab('themes'); };
+    bindDebtSettings(el);
     $$('[data-set]', el).forEach(function (b) {
       b.onclick = function () {
         var k = b.getAttribute('data-set');
-        if (k === 'family') setTab('family');
+        if (k === 'theme') setTab('themes');
+        else if (k === 'downloads') setTab('downloads');
+        else if (k === 'family') setTab('family');
         else if (k === 'manage') openManageProfiles();
         else if (k === 'check') openAccountsCheck();
         else if (k === 'nottrading') openNotTrading();
         else if (k === 'newlist') goDest('act:newlist');
         else if (k === 'sidepanel') openSidePanelSettings();
         else if (k === 'prices') openPriceSettings();
+        else if (k === 'ticker') { if (window.Market) window.Market.openTickerSettings(); else loadScript('js/market.js').then(function () { window.Market.init(window.DP); window.Market.openTickerSettings(); }, function (e) { toast(e.message); }); }
         else if (k === 'brokers') openBrokers();
+        else if (k === 'codes') fillCodes({ manual: true }).then(function () { render(true); });
         else if (k === 'security') openSecurity();
+        else if (k === 'account') openAccount();
         else if (k === 'apikeys') setTab('apikeys');
         else if (k === 'appearance') openAppearance();
         else if (k === 'backup') openBackup();
@@ -2920,35 +4372,36 @@
       confirmBox('Delete ALL persons, folders, holdings, profiles, documents and saved API keys from this ' + (WEB ? 'browser' : 'phone') + '?', function () {
         S = C.emptyState(); CACHE = { quotes: {}, navs: {}, news: {} }; memberFilter = ''; personFilter = ''; unlockedUntil = 0;
         if (window.Vault) Vault.clearDocs().catch(function () { });
-        if (window.Secure) { Secure.vault.reset(); Secure.bio.remove(); } try { localStorage.removeItem('fp_dbx_on'); } catch (e) { } clsFilter = '';
+        if (window.Secure) { Secure.vault.reset(); Secure.bio.remove(); } if (window.Account) { Account.clear(); Account.bioForget(); ACC = null; DEK = null; } try { localStorage.removeItem('fp_dbx_on'); } catch (e) { } clsFilter = '';
         save(); saveCache(); applyTheme(); render(); renderDrawerScope(); toast('All data deleted');
       });
     };
   }
+  // 2.13.0: colours, layout, navigation, fonts, patterns and card style all live in Settings > Theme (renderThemesTab);
+  // this sheet keeps the behaviour switches.
   function openAppearance() {
-    openSheet('Appearance & behaviour', function (body) {
-      function draw() {
-        var cur = S.settings.theme || 'auto';
-        var x = '<div class="field"><label>Layout</label><div class="layout-pick" id="layoutSeg">' + LAYOUTS.map(function (l) {
-          return '<button type="button" data-v="' + l[0] + '" class="opt-card layout-opt' + (layoutName() === l[0] ? ' on' : '') + '"><span class="lo-prev lo-' + l[0] + '"><i></i><i></i><i></i><i></i></span><b>' + esc(l[1]) + '</b><small>' + esc(l[2]) + '</small></button>';
-        }).join('') + '</div><div class="hint">Changes how screens are arranged. Colours come from the theme below.</div></div>';
-        x += '<div class="field"><label>Colour theme</label><div class="theme-grid" id="themeSeg">' + THEMES.map(function (t) {
-          var sw = t[4];
-          return '<button type="button" data-v="' + t[0] + '" class="theme-opt' + (cur === t[0] ? ' on' : '') + '"><span class="th-prev" style="background:' + sw[0] + '"><i style="background:linear-gradient(135deg,' + sw[1] + ',' + sw[2] + ')"></i></span><span>' + esc(t[1]) + '</span></button>';
-        }).join('') + '</div><div class="hint">New in 2.8.0: <b>Atom</b> (charcoal top, white rounded cards, mint-to-teal buttons) and <b>Gadget</b> (navy panels, green buttons, orange / purple icon chips); all theme kits are in Menu › Themes. 2.7.9: <b>Mint</b> (light, mint-to-teal cards, charcoal top bar) and <b>Midnight</b> (navy side menu and panels, green cards, orange chips); also in Menu › Themes. 2.7: <b>Neon 3D Dark</b>, <b>Dial Glow</b> and <b>Lavender 3D</b> — soft 3D cards with depth, glowing rings for allocation %, gradient charts, on every screen. 2.6: Neon pulse, Midnight dial, Violet night, Soft indigo. “Classic” keeps the original look (light or dark with your phone). Saved on this device.</div></div>';
-        x += '<div class="field"><label>Back button</label><div class="card soft yn-note">🚪 Back closes popups and returns to the previous screen. On the Home dashboard it always asks <b>“Exit Dugar Portfolio?”</b> with <b>Yes</b> / <b>No</b> (also in the installed app). Menu › Exit app asks the same.</div></div>';
-        var ds = S.settings.dataStyle === 'column' ? 'column' : 'heat';
-        x += '<div class="field"><label>Data style (whole app)</label><div class="style-pick" id="dsSeg"><button type="button" data-v="heat" class="opt-card ds-opt' + (ds === 'heat' ? ' on' : '') + '"><span class="ds-prev ds-heat"><i></i><i></i><i></i><i></i><i></i></span><b>🔥 Heat</b><small>Heatmap tiles and cells coloured by % change</small></button><button type="button" data-v="column" class="opt-card ds-opt' + (ds === 'column' ? ' on' : '') + '"><span class="ds-prev ds-col"><i></i><i></i><i></i><i></i><i></i></span><b>📊 Column</b><small>Column / bar charts and plain columnar tables</small></button></div><div class="hint">Every screen follows this: dashboard, holdings, stocks, sectors, indices, advances / declines, family, and single person or folder views. A toggle on a screen changes only that screen until you reopen the app.</div></div>';
-        x += '<div class="row between toggle-row"><div><b>Show side panel</b><div class="hint">5 shortcuts on the right edge (Menu › Side panel to fill the slots)</div></div><label class="switch"><input type="checkbox" id="spOn2"' + (S.settings.sidePanel ? ' checked' : '') + '><span></span></label></div>';
-        x += '<div class="row between toggle-row"><div><b>Auto-refresh prices</b><div class="hint">' + (WEB ? 'Every 5 min' : 'Every 60 s') + ' during NSE hours (9:15–15:30 IST, Mon–Fri)</div></div><label class="switch"><input type="checkbox" id="autoRf"' + (S.settings.autoRefresh ? ' checked' : '') + '><span></span></label></div>';
-        body.innerHTML = x;
-        $$('#themeSeg button', body).forEach(function (b) { b.onclick = function () { S.settings.theme = b.getAttribute('data-v'); save(); applyTheme(); draw(); }; });
-        $$('#layoutSeg button', body).forEach(function (b) { b.onclick = function () { S.settings.layout = b.getAttribute('data-v'); save(); applyLayout(); draw(); render(true); toast(layoutInfo(S.settings.layout)[1] + ' layout'); }; });
-        $$('#dsSeg button', body).forEach(function (b) { b.onclick = function () { S.settings.dataStyle = b.getAttribute('data-v'); styleOverride = {}; save(); applyDataStyle(); draw(); render(true); toast((S.settings.dataStyle === 'column' ? 'Column' : 'Heat') + ' style everywhere'); }; });
-        $('#autoRf', body).onchange = function () { S.settings.autoRefresh = this.checked; save(); };
-        $('#spOn2', body).onchange = function () { S.settings.sidePanel = this.checked; save(); renderSidePanel(); };
-      }
-      draw();
+    openSheet('Behaviour', function (body) {
+      var x = '<button type="button" class="menu-row card soft" id="bhTheme"><span class="mr-ic">🎨</span><span class="grow"><b>Theme</b><small>Colours, layout, navigation, fonts, patterns and card style are in Settings › Theme</small></span><span class="muted">›</span></button>';
+      x += '<div class="field"><label>Back button</label><div class="card soft yn-note">🚪 Back closes popups and returns to the previous screen. On the Home dashboard or through <b>Menu › Exit app</b>, the app closes directly with no confirmation.</div></div>';
+      x += '<div class="row between toggle-row"><div><b>Show side panel</b><div class="hint">5 shortcuts on the right edge (Menu › Side panel to fill the slots)</div></div><label class="switch"><input type="checkbox" id="spOn2"' + (S.settings.sidePanel ? ' checked' : '') + '><span></span></label></div>';
+      x += '<div class="row between toggle-row"><div><b>Auto-refresh prices</b><div class="hint">' + (WEB ? 'Every 5 min' : 'Every 60 s') + ' during NSE hours (9:15–15:30 IST, Mon–Fri, not on exchange holidays)</div></div><label class="switch"><input type="checkbox" id="autoRf"' + (S.settings.autoRefresh ? ' checked' : '') + '><span></span></label></div>';
+      x += '<div class="row between toggle-row"><div><b>Hide amounts (privacy)</b><div class="hint">Blurs every ₹ amount; the 👁 button in the top bar does the same. Press and hold an amount to peek.</div></div><label class="switch"><input type="checkbox" id="hideAmt"' + (S.settings.hideAmt ? ' checked' : '') + '><span></span></label></div>';
+      x += '<div class="row between toggle-row"><div><b>Start with amounts hidden</b><div class="hint">Every time the app opens (good when others can see your screen)</div></div><label class="switch"><input type="checkbox" id="hideAmtOpen"' + (S.settings.hideAmtOpen ? ' checked' : '') + '><span></span></label></div>';
+      // 2.18.0: exchange holidays (built-in 2026 list + your own dates)
+      var todayKey = new Date(Date.now() + 5.5 * 3600000).toISOString().slice(0, 10), H = window.Holidays;
+      x += '<div class="field"><label>Market holidays</label><div class="card soft"><div class="hint">' + (C.isHoliday(todayKey) ? '<b>Today is an exchange holiday</b>: prices are not refreshed.<br>' : '') + 'Next closures: ' + (H.upcoming(todayKey, 3).map(function (h) { return esc(h[0].split('-').reverse().join('-') + ' ' + h[1]); }).join(' · ') || 'none listed') + '.' + (H.covered(todayKey) ? '' : ' <b>No built-in list for this year yet</b>: add the dates below once NSE publishes its calendar.') + '</div>';
+      x += '<textarea id="hdExtra" rows="3" class="input" placeholder="Extra closed days, one per line: 2027-01-26" spellcheck="false" autocapitalize="off">' + esc((S.settings.extraHolidays || []).join('\n')) + '</textarea><button type="button" class="btn sm ghost mt" id="hdSave">Save holidays</button></div></div>';
+      body.innerHTML = x;
+      $('#hideAmt', body).onchange = function () { S.settings.hideAmt = this.checked; save(); applyPrivacy(); };
+      $('#hideAmtOpen', body).onchange = function () { S.settings.hideAmtOpen = this.checked; save(); };
+      $('#hdSave', body).onclick = function () {
+        var raw = $('#hdExtra', body).value.split(/[\s,;]+/).filter(Boolean), ok = C.setExtraHolidays(raw);
+        S.settings.extraHolidays = ok; save(); render(true);
+        toast(ok.length === raw.length ? (ok.length ? ok.length + ' holiday' + (ok.length === 1 ? '' : 's') + ' saved' : 'No extra holidays') : 'Saved ' + ok.length + ' · ignored ' + (raw.length - ok.length) + ' (use YYYY-MM-DD)');
+      };
+      $('#bhTheme', body).onclick = function () { while (sheetStack.length) closeTop(); setTab('themes'); };
+      $('#autoRf', body).onchange = function () { S.settings.autoRefresh = this.checked; save(); };
+      $('#spOn2', body).onchange = function () { S.settings.sidePanel = this.checked; save(); renderSidePanel(); };
     }, '', { size: 'form' });
   }
   function openPriceSettings() {
@@ -3012,7 +4465,7 @@
         if (on) {
           x += '<div class="section-title">Fingerprint / Face ID</div>';
           x += '<div class="row between toggle-row"><div><b>Unlock with fingerprint / Face ID</b><div class="hint" id="bioHint">Uses this device\'s own fingerprint, face or screen lock (WebAuthn, nothing leaves the device). The PIN always keeps working, so you can never be locked out.</div></div><label class="switch"><input type="checkbox" id="bioTg"' + (bioOn ? ' checked' : '') + '><span></span></label></div>';
-          x += '<div class="row between toggle-row"><div><b>Ask when the app opens</b><div class="hint">PIN or fingerprint when Dugar Portfolio starts and after 5 minutes in the background.</div></div><label class="switch"><input type="checkbox" id="lockOpen"' + (S.settings.lockOnOpen ? ' checked' : '') + '><span></span></label></div>';
+          x += '<div class="row between toggle-row"><div><b>Ask when the app opens</b><div class="hint">PIN or fingerprint when ' + APP_NAME + ' starts and after 5 minutes in the background.</div></div><label class="switch"><input type="checkbox" id="lockOpen"' + (S.settings.lockOnOpen ? ' checked' : '') + '><span></span></label></div>';
           if (bioOn && window.Secure && Secure.vault.exists()) x += '<button class="btn ghost block mt" id="bioVault">' + (Secure.vault.hasBio() ? '🔑 Fingerprint also unlocks API keys ✓ (tap to unlink)' : '🔑 Also unlock API keys with fingerprint') + '</button>';
         } else x += '<div class="card soft hint mt">Set a PIN first to turn on fingerprint / Face ID unlock (the PIN stays as the fallback).</div>';
         x += '<p class="hint mt">The PIN is stored only as a salted PBKDF2 hash on this device. It is a privacy lock for the app screen: it does not encrypt the browser storage, so keep the device itself locked. API keys and encrypted backups use their own passphrase (AES-256-GCM). If you forget the PIN, delete this site\'s data in the browser and restore a backup. Masked numbers (PAN, Aadhaar, accounts) are shown in full only when tapped and hide again after 20 seconds.</p>';
@@ -3028,7 +4481,7 @@
             var want = tg.checked; draw();
             if (!want) return confirmBox('Remove fingerprint / Face ID unlock from this device? The PIN keeps working.', function () { Secure.bio.remove(); toast('Fingerprint unlock removed'); draw(); });
             requirePinFresh(function () {
-              Secure.bio.enrol({ displayName: 'Dugar Portfolio (this device)' }).then(function (rec) {
+              Secure.bio.enrol({ displayName: APP_NAME + ' (this device)' }).then(function (rec) {
                 toast('Fingerprint / Face ID unlock is on');
                 draw();
                 if (rec.prf && Secure.vault.isUnlocked()) confirmBox('Also unlock your API keys with the fingerprint?', function () { Secure.vault.linkBio().then(function () { toast('API keys: fingerprint unlock on'); draw(); }, function (e) { toast(e.message); }); });
@@ -3145,8 +4598,8 @@
         buildBackup().then(function (b) {
           var f = null;
           try { f = new File([b.text], b.name.replace(/\.json$/, '.txt'), { type: 'text/plain' }); } catch (e) { }
-          if (f && navigator.canShare && navigator.canShare({ files: [f] })) return navigator.share({ files: [f], title: 'Dugar Portfolio backup' });
-          if (navigator.share) return navigator.share({ title: 'Dugar Portfolio backup', text: b.text });
+          if (f && navigator.canShare && navigator.canShare({ files: [f] })) return navigator.share({ files: [f], title: APP_NAME + ' backup' });
+          if (navigator.share) return navigator.share({ title: APP_NAME + ' backup', text: b.text });
           saveFile(b.name, 'application/json', b.text);
         }).catch(function (e) { if (e && e.name !== 'AbortError') toast('Share failed: ' + e.message + '. Try Copy.'); });
       };
@@ -3160,10 +4613,10 @@
       $('#pasteGo', body).onclick = function () { var t = $('#pasteIn', body).value.trim(); if (!t) return toast('Paste the backup text first'); restoreText(t); };
       $('#exportCsv', body).onclick = function () {
         var t = C.summarize(S, ctx(), {});
-        var lines = [['Person', 'Folder', 'Source', 'Type', 'Name', 'Symbol/Code', 'ISIN', 'Exchange', 'Position', 'Qty/Units', 'Avg price', 'Invested', 'Current value', 'P&L', 'P&L %'].join(',')];
+        var lines = [['Person', 'Folder', 'Source', 'Type', 'Name', 'Symbol/Code', 'ISIN', 'BSE code', 'Exchange', 'Position', 'Qty/Units', 'Avg price', 'Purchase date', 'Invested', 'Current value', 'Unrealised P&L (statement)', 'Realised P&L', 'P&L', 'P&L %'].join(',')];
         t.rows.forEach(function (r) {
           var h = r.h, pp = personOf(h.memberId);
-          lines.push([pp ? pp.name : '', r.member, h.source || '', C.CLASS_LABEL[r.cls] || r.cls, r.name, h.symbol || h.schemeCode || '', h.isin || '', h.exchange || '', h.position || '', h.qty || h.units || '', h.avgPrice || '', r.type === 'stock' ? r.m.exposure.toFixed(2) : r.invested.toFixed(2), (r.type === 'stock' ? r.m.marketValue : r.value).toFixed(2), r.pnl.toFixed(2), r.pnlPct.toFixed(2)].map(function (v) { v = String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }).join(','));
+          lines.push([pp ? pp.name : '', r.member, h.source || '', C.CLASS_LABEL[r.cls] || r.cls, r.name, h.symbol || h.schemeCode || '', h.isin || '', h.bseCode || '', h.exchange || '', h.position || '', h.qty || h.units || '', h.avgPrice || '', h.buyDate || '', r.type === 'stock' ? r.m.exposure.toFixed(2) : r.invested.toFixed(2), (r.type === 'stock' ? r.m.marketValue : r.value).toFixed(2), h.statementUnrealisedPnl === undefined ? '' : h.statementUnrealisedPnl, h.realizedPnl === undefined ? '' : h.realizedPnl, r.pnl.toFixed(2), r.pnlPct.toFixed(2)].map(function (v) { v = String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }).join(','));
         });
         saveFile('dugar-portfolio-' + C.isoDate(new Date()) + '.csv', 'text/csv', lines.join('\n'));
       };
@@ -3178,7 +4631,7 @@
       $('#encShare', body).onclick = function () {
         encBuild(function (text, name) {
           var f = null; try { f = new File([text], name, { type: 'application/octet-stream' }); } catch (e) { }
-          if (f && navigator.canShare && navigator.canShare({ files: [f] })) return navigator.share({ files: [f], title: 'Dugar Portfolio encrypted backup' }).catch(function () { });
+          if (f && navigator.canShare && navigator.canShare({ files: [f] })) return navigator.share({ files: [f], title: APP_NAME + ' encrypted backup' }).catch(function () { });
           saveFile(name, 'application/octet-stream', text);
         });
       };
@@ -3226,7 +4679,7 @@
           var st = JSON.parse(JSON.stringify(obj.state || obj)), docs = Array.isArray(obj.docs) ? obj.docs : null;
           var old = (st.version || 1) < C.STATE_VERSION;
           confirmBox('Replace current data with this backup (' + st.members.length + ' folders, ' + st.holdings.length + ' holdings' + (docs ? ', ' + docs.length + ' documents' : '') + (old ? ', older format: will be upgraded' : '') + ')?', function () {
-            S = C.migrate(st); C.setCustomBrokers(S.customBrokers || []); memberFilter = ''; personFilter = ''; clsFilter = ''; unlockedUntil = 0; save(); applyTheme(); applyLayout();
+            S = C.migrate(st); mfReclassify(null, true); C.setCustomBrokers(S.customBrokers || []); C.setExtraHolidays(S.settings && S.settings.extraHolidays); memberFilter = ''; personFilter = ''; clsFilter = ''; unlockedUntil = 0; save(); applyTheme(); applyLayout();
             if (obj.secure && window.Secure) { try { if (!Secure.vault.exists()) { Secure.vault.importRecord(obj.secure); toast('API-key vault restored (locked with its own passphrase)'); } else setTimeout(function () { confirmBox('This backup also has an API-key vault. Replace the keys on this device with it?', function () { Secure.vault.importRecord(obj.secure); toast('API-key vault restored'); render(true); }); }, 600); } catch (e3) { } }
             var p = docs && window.Vault ? Vault.importDocs(docs, true).then(function (n) { return n; }) : Promise.resolve(-1);
             p.then(function (n) { while (sheetStack.length) closeTop(); toast('Backup restored' + (n >= 0 ? ' · ' + n + ' documents' : '')); render(); renderDrawerScope(); refreshAll({ force: true }); })
@@ -3239,7 +4692,21 @@
   function openAbout() {
     openSheet('About', function (body) {
       setTimeout(function () { var hb = document.createElement('button'); hb.className = 'btn block mt'; hb.type = 'button'; hb.textContent = updateInfo ? '⬇ Update to ' + updateInfo.version : '🔄 Check for updates'; hb.onclick = function () { closeTop(); if (updateInfo) openUpdateSheet(); else checkForUpdate(true); }; body.appendChild(hb); }, 0);
-      body.innerHTML = '<div class="install-hero"><img src="icons/icon-192.png" alt=""><div><b>Dugar Portfolio ' + APP_VERSION + '</b><div class="hint">' + (WEB ? 'Web app (PWA)' : 'Android') + '</div></div></div><p class="hint">Prices: NSE India / BSE India where reachable, otherwise Yahoo Finance (unofficial, ~15 min delayed). MF NAV: mfapi.in / AMFI. Events: NSE. News: Google News. For information only, not investment advice.</p><p class="hint">All data stays on this device. Nothing is uploaded to any server; network requests only fetch public prices, NAVs and news. API keys you add are encrypted here and sent only to the provider / relay you set for them; Dropbox backup (optional) uploads a file encrypted on this device to your own app folder.</p>';
+      // 2.19.7: What's new (this version) and earlier updates, read from version.json
+      setTimeout(function () {
+        var wn = document.createElement('div'); wn.className = 'about-new'; body.insertBefore(wn, body.children[1] || null);
+        wn.innerHTML = '<p class="hint">Loading what\u2019s new\u2026</p>';
+        fetch('version.json?t=' + Date.now(), { cache: 'no-store' }).then(function (r) { if (!r.ok) throw 0; return r.json(); }).then(function (v) {
+          var list = [{ version: v.version, notes: v.notes || [] }].concat((v.history || []).filter(function (h) { return h.version !== v.version; }));
+          var cur = list.filter(function (h) { return h.version === APP_VERSION; })[0] || list[0];
+          var ul = function (n) { return '<ul class="about-notes">' + (n || []).map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul>'; };
+          var x = '<h3>What\u2019s new in ' + esc(cur.version) + '</h3>' + ul(cur.notes);
+          var older = list.filter(function (h) { return h !== cur; }).slice(0, 6);
+          if (older.length) x += '<details class="about-older"><summary>Earlier updates</summary>' + older.map(function (h) { return '<h4>' + esc(h.version) + '</h4>' + ul(h.notes); }).join('') + '</details>';
+          wn.innerHTML = x;
+        }).catch(function () { wn.innerHTML = '<p class="hint">What\u2019s new could not be loaded (offline?).</p>'; });
+      }, 0);
+      body.innerHTML = '<div class="install-hero"><img src="icons/icon-192.png" alt=""><div><b>' + APP_NAME + ' ' + APP_VERSION + '</b><div class="hint">' + (WEB ? 'Web app (PWA)' : 'Android') + '</div></div></div><p class="hint">Prices: NSE India / BSE India where reachable, otherwise Yahoo Finance (unofficial, ~15 min delayed). MF NAV: mfapi.in / AMFI. Events: NSE. News: Google News. For information only, not investment advice.</p><p class="hint">All data stays on this device. Nothing is uploaded to any server; network requests only fetch public prices, NAVs and news. API keys you add are encrypted here and sent only to the provider / relay you set for them; Dropbox backup and the account’s Google Drive sync (both optional) upload a file encrypted on this device to your own app folder.</p>';
     }, '', { size: 'form' });
   }
 
@@ -3396,6 +4863,7 @@
       x += '<datalist id="brokerList2">' + C.brokerLabels().map(function (b) { return '<option value="' + esc(b) + '">'; }).join('') + '</datalist>';
       x += fld('Sub-folder name', inp('m_name', m.name, 'text', 'placeholder="e.g. Indra Devi Dugar Kotak"'));
       x += fld('Colour', '<div class="swatches">' + Charts.PALETTE.map(function (c) { return '<button type="button" data-c="' + c + '" class="sw' + (m.color === c ? ' on' : '') + '" style="background:' + c + '"></button>'; }).join('') + '</div>');
+      x += '<div id="m_dm">' + (m.kind !== 'fd' && m.kind !== 'other' ? dematFieldsHtml(m) : '') + '</div>';
       x += '<button class="btn block" id="m_save">' + (isNew ? 'Add folder' : 'Save') + '</button>';
       if (!isNew && S.members.length > 1) x += '<button class="btn danger block mt" id="m_del">Remove folder</button>';
       body.innerHTML = x;
@@ -3406,7 +4874,8 @@
         $('#m_name', body).value = (p ? p.name : '') + (p ? ' · ' : '') + (b || kindLabel(k).replace(/ \/.*| \(.*/, ''));
       }
       $('#m_name', body).oninput = function () { autoName = false; };
-      $('#m_broker', body).oninput = suggest; $('#m_kind', body).onchange = suggest;
+      $('#m_broker', body).oninput = suggest; $('#m_kind', body).onchange = function () { suggest(); var k = this.value, box = $('#m_dm', body); if ((k === 'fd' || k === 'other') !== !box.innerHTML) { box.innerHTML = k === 'fd' || k === 'other' ? '' : dematFieldsHtml(m); bindDematFields(body); } };
+      bindDematFields(body);
       $('#m_person', body).onchange = function () {
         if (this.value === '__new') { var sel = this; sel.value = ''; personForm(null, function (np) { closeTop(); memberForm(Object.assign(m, { personId: np.id, name: $('#m_name', body) ? $('#m_name', body).value : '' }), onSaved); }); return; }
         suggest();
@@ -3415,6 +4884,7 @@
       if (isNew && m.personId) suggest();
       $('#m_save', body).onclick = function () {
         m.personId = $('#m_person', body).value; m.kind = $('#m_kind', body).value; m.broker = $('#m_broker', body).value.trim(); m.name = $('#m_name', body).value.trim();
+        applyDemat(m, readDematFields(body));
         if (!m.personId) return toast('Choose the person / entity this folder belongs to');
         if (!m.name) return toast('Enter a folder name');
         var pp = person(m.personId); if (pp) { delete pp.suggested; m.relation = pp.relation || ''; if (!m.fromName) m.fromName = pp.name; }
@@ -3430,16 +4900,40 @@
   // ---------------- import: snapshot sync ----------------
   function draftValid(d) {
     if (!(+d.qty > 0)) return false;
-    if (d.type === 'mf') return !!d.schemeCode;
+    if (d.type === 'mf') return !!(d.schemeCode || d.msId);
     var sym = C.cleanSymbol(d.symbol);
+    if (C.debtKind(d)) return (!!sym && !/\s/.test(sym)) || !!d.isin || !!d.name; // SGB / bond: no NSE symbol needed
     return !!sym && !/\s/.test(sym);
   }
   function draftToHolding(d, memberId, source) {
     var qty = +d.qty;
-    if (d.type === 'mf') return { id: C.uid(), type: 'mf', memberId: memberId, schemeCode: String(d.schemeCode), name: d.name, isin: d.isin || '', units: qty, invested: +d.invested || (d.avgPrice ? d.avgPrice * qty : 0), buyDate: d.date || '', source: source };
+    if (d.type === 'mf') {
+      var mh = { id: C.uid(), type: 'mf', memberId: memberId, schemeCode: d.schemeCode ? String(d.schemeCode) : '', name: d.name, isin: d.isin || '', units: qty, invested: +d.invested || (d.avgPrice ? d.avgPrice * qty : 0), buyDate: d.date || '', source: source };
+      if (d.realizedPnl !== null && d.realizedPnl !== undefined && isFinite(+d.realizedPnl)) mh.realizedPnl = +d.realizedPnl;
+      if (d.statementUnrealisedPnl !== null && d.statementUnrealisedPnl !== undefined && isFinite(+d.statementUnrealisedPnl)) mh.statementUnrealisedPnl = +d.statementUnrealisedPnl;
+      if (d.folio) mh.folio = String(d.folio).replace(/\s+/g, '');
+      if (d.msId) mh.msId = d.msId;
+      var lnav = +d.ltp || (d.value && qty ? +d.value / qty : 0); if (lnav > 0) mh.lastNav = lnav;
+      return mh;
+    }
     var sym = C.cleanSymbol(d.symbol);
-    return { id: C.uid(), type: 'stock', memberId: memberId, symbol: sym, exchange: d.exchange || 'NSE', name: d.name || sym, isin: d.isin || '', qty: qty, avgPrice: +d.avgPrice || 0, buyDate: d.date || '', position: d.position === 'short' ? 'short' : 'long', source: source, lastPrice: +d.ltp || (d.value && qty ? +d.value / qty : 0) || 0, pledged: +d.pledged || 0 };
+    var sh = { id: C.uid(), type: 'stock', memberId: memberId, symbol: sym, exchange: d.exchange || 'NSE', name: d.name || sym, isin: d.isin || '', qty: qty, avgPrice: +d.avgPrice || 0, buyDate: d.date || '', position: d.position === 'short' ? 'short' : 'long', source: source, lastPrice: +d.ltp || (d.value && qty ? +d.value / qty : 0) || 0, pledged: +d.pledged || 0 };
+    if (d.bseCode) sh.bseCode = C.cleanSymbol(d.bseCode);
+    if (d.realizedPnl !== null && d.realizedPnl !== undefined && isFinite(+d.realizedPnl)) sh.realizedPnl = +d.realizedPnl;
+    if (d.statementUnrealisedPnl !== null && d.statementUnrealisedPnl !== undefined && isFinite(+d.statementUnrealisedPnl)) sh.statementUnrealisedPnl = +d.statementUnrealisedPnl;
+    if (d.notes) sh.notes = String(d.notes);
+    // 2.14.6: a demat SGB / bond row is saved under SGBs / Bonds (same fields; "Keep as stocks" moves it back)
+    var dk = C.debtKind(sh); if (dk && C.toDebt(sh, dk)) importDebtIds.push(sh.id);
+    return sh;
   }
+  function applyImportMetadata(h, d) {
+    if (!h.isin && d.isin) h.isin = d.isin;
+    if (d.date) h.buyDate = d.date;
+    if (d.bseCode) h.bseCode = C.cleanSymbol(d.bseCode);
+    if (d.realizedPnl !== null && d.realizedPnl !== undefined && isFinite(+d.realizedPnl)) h.realizedPnl = +d.realizedPnl;
+    if (d.statementUnrealisedPnl !== null && d.statementUnrealisedPnl !== undefined && isFinite(+d.statementUnrealisedPnl)) h.statementUnrealisedPnl = +d.statementUnrealisedPnl;
+  }
+  var importDebtIds = [];
   // groups: [{memberId, drafts}] ; source: label ; mode: 'sync' | 'add'
   function openSyncPreview(groups, source, mode, onDone) {
     var state = groups.map(function (g) {
@@ -3449,6 +4943,7 @@
       return { g: g, untagged: untagged, includeUntagged: untagged.length > 0 && !otherTagged.length, otherSources: otherTagged.map(function (h) { return h.source; }).filter(function (v, i, a) { return a.indexOf(v) === i; }) };
     });
     function compute(st) {
+      importDebtIds = [];
       var drafts = st.g.drafts.filter(function (d) { return +d.qty > 0; });
       if (mode === 'add') {
         return { added: drafts.filter(draftValid), updated: [], unchanged: [], removed: [], skipped: drafts.filter(function (d) { return !draftValid(d); }), types: {} };
@@ -3474,7 +4969,7 @@
           }
           html += '<div class="sync-counts"><div class="sc add"><b>' + d.added.length + '</b><small>Added</small></div><div class="sc upd"><b>' + d.updated.length + '</b><small>Updated</small></div><div class="sc rem"><b>' + d.removed.length + '</b><small>Removed (sold)</small></div><div class="sc same"><b>' + d.unchanged.length + '</b><small>Unchanged</small></div></div>';
           if (d.added.length) html += '<details open class="sync-list"><summary>➕ Added (' + d.added.length + ')</summary>' + d.added.map(function (x) { return '<div class="sl add"><b>' + esc(label(x)) + '</b><span>' + q(x) + (x.type !== 'mf' && x.avgPrice ? ' @ ' + C.fmtNum(x.avgPrice) : '') + '</span></div>'; }).join('') + '</details>';
-          if (d.updated.length) html += '<details open class="sync-list"><summary>✏️ Updated (' + d.updated.length + ')</summary>' + d.updated.map(function (u) { return '<div class="sl upd"><b>' + esc(label(u.h)) + '</b><span>' + u.changes.map(function (c) { return esc(c.f) + ' ' + C.fmtNum(c.from, 3) + ' → ' + C.fmtNum(c.to, 3); }).join(' · ') + '</span></div>'; }).join('') + '</details>';
+          if (d.updated.length) html += '<details open class="sync-list"><summary>✏️ Updated (' + d.updated.length + ')</summary>' + d.updated.map(function (u) { return '<div class="sl upd"><b>' + esc(label(u.h)) + '</b><span>' + u.changes.map(function (c) { return esc(c.f) + ' ' + (c.f === 'Scheme code' ? esc(c.from || '—') + ' → ' + esc(c.to) : C.fmtNum(c.from, 3) + ' → ' + C.fmtNum(c.to, 3)); }).join(' · ') + '</span></div>'; }).join('') + '</details>';
           if (d.removed.length) html += '<details open class="sync-list"><summary>🗑 Removed · sold (' + d.removed.length + ')</summary>' + d.removed.map(function (h) { return '<div class="sl rem"><b>' + esc(label(h)) + '</b><span>' + q(h) + (h.source ? ' · ' + esc(h.source) : ' · untagged') + '</span></div>'; }).join('') + '</details>';
           if (d.skipped.length) html += '<details class="sync-list"><summary>⚠️ Skipped, need symbol / scheme code (' + d.skipped.length + ')</summary>' + d.skipped.map(function (x) { return '<div class="sl"><b>' + esc(x.name || x.isin || '?') + '</b><span>' + q(x) + '</span></div>'; }).join('') + '<div class="hint">Go back and use “Find symbols” or type them in.</div></details>';
           html += '</div>';
@@ -3495,26 +4990,125 @@
           d.updated.forEach(function (u) {
             var h = u.h, x = u.d;
             if (h.type === 'mf') { h.units = +x.qty; var inv = +x.invested || (x.avgPrice ? x.avgPrice * x.qty : 0); if (inv) h.invested = inv; }
-            else { h.qty = +x.qty; if (+x.avgPrice > 0) h.avgPrice = +x.avgPrice; if (+x.ltp > 0) h.lastPrice = +x.ltp; else if (+x.value > 0 && +x.qty > 0) h.lastPrice = +x.value / +x.qty; }
-            if (!h.isin && x.isin) h.isin = x.isin; h.source = source; counts.u++;
+            else { h.qty = +x.qty; if (+x.avgPrice > 0) h.avgPrice = +x.avgPrice; if (+x.ltp > 0) h.lastPrice = +x.ltp; else if (+x.value > 0 && +x.qty > 0) h.lastPrice = +x.value / +x.qty; if (x.pledged !== undefined) h.pledged = +x.pledged || 0; if (x.notes) h.notes = String(x.notes); }
+            applyImportMetadata(h, x); h.source = source; counts.u++;
+            if (h.type === 'mf') { if (x.folio) h.folio = String(x.folio).replace(/\s+/g, ''); if (x.msId) h.msId = x.msId; if (x.schemeCode && String(h.schemeCode || '') !== String(x.schemeCode)) { h.schemeCode = String(x.schemeCode); if (x.name) h.name = x.name; } var ln = +x.ltp || (+x.value > 0 && +x.qty > 0 ? +x.value / +x.qty : 0); if (ln > 0) h.lastNav = ln; }
           });
-          d.unchanged.forEach(function (u) { u.h.source = source; if (!u.h.isin && u.d.isin) u.h.isin = u.d.isin; });
+          d.unchanged.forEach(function (u) { u.h.source = source; applyImportMetadata(u.h, u.d); if (u.h.type === 'mf') { if (u.d.folio && !u.h.folio) u.h.folio = String(u.d.folio).replace(/\s+/g, ''); if (u.d.msId && !u.h.msId) u.h.msId = u.d.msId; } });
           d.added.forEach(function (x) { S.holdings.push(draftToHolding(x, mid, source)); counts.a++; });
           var fm = member(mid); if (fm) { fm.lastImport = Date.now(); fm.lastImportSource = source; }
         });
+        mfReclassify(null, true);
         save();
+        var dIds = importDebtIds.splice(0); debtImportNotice(dIds);
         while (sheetStack.length) closeTop();
         toast((mode === 'sync' ? 'Synced: ' : 'Imported: ') + counts.a + ' added, ' + counts.u + ' updated' + (mode === 'sync' ? ', ' + counts.r + ' removed' : ''));
         if (onDone) onDone();
+        setTimeout(function () { ensureMfCodes(true); }, 400);
       }
       draw();
     }, '', { size: 'form' });
   }
 
   // ---------------- drawer (hamburger menu) + scope ----------------
-  function openDrawer() { document.body.classList.add('drawer-open'); $('#menuBtn').setAttribute('aria-expanded', 'true'); renderDrawerScope(); }
+  var drawerGridMode = false;
+  function setDrawerMenuMode(grid) {
+    drawerGridMode = !!grid;
+    var nav = $('#tabbar'), button = $('#drawerMenuMode');
+    if (nav) nav.classList.toggle('grid-mode', drawerGridMode);
+    if (button) {
+      button.setAttribute('aria-pressed', String(drawerGridMode));
+      button.setAttribute('aria-label', drawerGridMode ? 'Switch to list menu' : 'Switch to grid menu');
+      button.title = drawerGridMode ? 'Switch to list menu' : 'Switch to grid menu';
+    }
+  }
+  function openDrawer() { closeOverflowMenu(false); setDrawerMenuMode(drawerGridMode); document.body.classList.add('drawer-open'); $('#menuBtn').setAttribute('aria-expanded', 'true'); renderDrawerScope(); }
   function closeDrawer() { document.body.classList.remove('drawer-open'); $('#menuBtn').setAttribute('aria-expanded', 'false'); }
-  function drawerIsOverlay() { return !isWide() || isGridLayout(); }
+  // 2.13.0: on a laptop / desktop (wide window) the menu is always a permanent left sidebar, expanded or an icon rail
+  function drawerIsOverlay() { return !isWide(); }
+  function toggleSideRail(rail) {
+    rail = rail === undefined ? !document.documentElement.classList.contains('side-rail') : !!rail;
+    S.settings.sidebar = rail ? 'rail' : 'full'; saveUi(); applyAppearance(); writeUiHint(); syncSideToggle();
+    if (tab === 'themes') tpMark($('#main'), 'sidebar', S.settings.sidebar);
+  }
+  function syncSideToggle() {
+    var b = $('#sideToggle'); if (!b) return;
+    var rail = document.documentElement.classList.contains('side-rail');
+    b.setAttribute('aria-expanded', String(!rail)); b.setAttribute('aria-label', rail ? 'Expand sidebar' : 'Collapse sidebar'); b.title = rail ? 'Expand sidebar' : 'Collapse sidebar';
+  }
+  // account / family card at the bottom of the sidebar (no e-mail shown, only the User ID)
+  function renderSideUser() {
+    var box = $('#sideUser'); if (!box) return;
+    var name = ACC && ACC.userId ? ACC.userId : APP_FAMILY, sub = ACC ? (DEK ? 'Google Drive sync on' : 'Signed out') : 'Data only on this device';
+    box.innerHTML = '<button type="button" class="su-main" data-su="account" title="' + esc(name + ' · ' + sub) + '"><span class="su-av">' + esc(initials(name)) + '<i class="' + (ACC && DEK ? 'on' : '') + '"></i></span><span class="su-t"><b>' + esc(name) + '</b><small>' + esc(sub) + '</small></span></button><button type="button" class="su-more" data-su="settings" aria-label="Settings" title="Settings">⋮</button>';
+    box.onclick = function (e) { var b = e.target.closest('[data-su]'); if (!b) return; if (b.getAttribute('data-su') === 'account') openAccount(); else setTab('settings'); };
+    var sn = $('#sideScopeName'); if (sn) sn.textContent = scopeName();
+  }
+  function navigationRoutes() {
+    syncDebtNav();
+    return $$('#tabbar [data-tab]').filter(function (b) { return !b.hidden; }).map(function (b) {
+      return { tab: b.getAttribute('data-tab'), label: ($('span', b) || {}).textContent || b.getAttribute('data-tab'), icon: $('svg', b) ? $('svg', b).outerHTML : '' };
+    });
+  }
+  function navThemeControlHtml() {
+    var mode = menuColorMode(), dark = menuIsDark(mode);
+    var next = dark ? 'light' : 'dark';
+    return '<button type="button" class="nav-theme-control" data-navtheme aria-label="Switch navigation menu to ' + next + '"><span aria-hidden="true">' + (next === 'dark' ? '🌙' : '☀️') + '</span><span>Switch menu to ' + (next === 'dark' ? 'Dark' : 'Light') + '</span></button>';
+  }
+  function menuIsDark(mode) {
+    if (mode === 'dark') return true;
+    if (mode === 'light') return false;
+    if (mode === 'custom') {
+      var hex = menuCustomColor();
+      return (parseInt(hex.slice(1, 3), 16) * 299 + parseInt(hex.slice(3, 5), 16) * 587 + parseInt(hex.slice(5, 7), 16) * 114) / 1000 <= 150;
+    }
+    return document.documentElement.classList.contains('dark');
+  }
+  function refreshNavThemeControls() {
+    $$('[data-navtheme]').forEach(function (b) { var holder = document.createElement('div'); holder.innerHTML = navThemeControlHtml(); b.replaceWith(holder.firstChild); });
+  }
+  function toggleNavTheme() {
+    var dark = menuIsDark(menuColorMode());
+    S.settings.menuColor = dark ? 'light' : 'dark';
+    saveUi(); applyTheme(); writeUiHint(); refreshNavThemeControls();
+    toast(dark ? 'Light navigation menu' : 'Dark navigation menu');
+  }
+  function navRouteHtml(route, style) {
+    var role = style === 'sheet' ? '' : ' role="menuitem"';
+    return '<button type="button"' + role + ' class="nav-route nav-route-' + esc(style) + '" data-navroute="' + esc(route.tab) + '">' + route.icon + '<span>' + esc(route.label) + '</span></button>';
+  }
+  function openNavSheet() {
+    closeDrawer(); closeOverflowMenu(false); closeNavFabMenu();
+    openSheet('Navigate', function (body) {
+      body.innerHTML = '<nav aria-label="Main navigation" class="nav-route-list nav-route-sheet">' + navigationRoutes().map(function (r) { return navRouteHtml(r, 'sheet'); }).join('') + '</nav>' + navThemeControlHtml();
+      body.onclick = function (e) {
+        var b = e.target.closest('[data-navroute]'); if (!b) return;
+        var destination = b.getAttribute('data-navroute');
+        closeTop(); setTab(destination);
+      };
+    }, '', { size: 'form' });
+  }
+  function openNavFabMenu(on) {
+    var menu = $('#navFabMenu'), button = $('#navFab');
+    if (!menu || !button) return;
+    on = on === undefined ? menu.hidden : !!on;
+    if (on) {
+      fabOpen(false); closeDrawer(); closeOverflowMenu(false);
+      menu.innerHTML = navigationRoutes().map(function (r) { return navRouteHtml(r, 'fab'); }).join('') + navThemeControlHtml();
+    }
+    menu.hidden = !on;
+    button.setAttribute('aria-expanded', String(on));
+  }
+  function closeNavFabMenu() { openNavFabMenu(false); }
+  function openPrimaryNav() {
+    if (isWide()) return toggleSideRail();
+    var style = menuLayout();
+    if (style === 'side' || style === 'grid') return openDrawer();
+    if (style === 'tabs') return openNavSheet();
+    if (style === 'fab') return openNavFabMenu();
+    if (style === 'sheet' || style === 'rail' || style === 'rudder') return openNavSheet();
+    openOverflowMenu();
+  }
   // 2.7: "Viewing" is organised by asset type (Stocks, Mutual funds, FDs, Other) in serial order. Under each section
   // the main names (persons) in the user's order, expandable to their sub-folders. Tap a main name = whole person,
   // a sub-folder = only that folder; the asset filter follows the section. Long-press (or ✎) = rename / organise.
@@ -3533,12 +5127,13 @@
     return n;
   }
   function renderDrawerScope() {
+    renderSideUser();
     var box = $('#drawerScope'); if (!box) return;
     var ft = folderTypes(), sugg = organiseSuggestions().length;
     var x = '<div class="ds-top"><div class="ds-label">Viewing</div><button type="button" class="ds-edit' + (drawerEdit ? ' on' : '') + '" id="dsEdit" aria-pressed="' + drawerEdit + '">' + (drawerEdit ? '✓ Done' : '✎ Edit') + '</button></div>';
     x += '<div class="ds-chips"><button type="button" class="ds-chip' + (!isScoped() && !clsFilter ? ' on' : '') + '" data-scope="" data-cls="">👪 Whole family</button></div>';
     var nIss = issueCount();
-    x += '<div class="ds-tools"><button type="button" class="ds-tool" id="dsCheck">🩺 Check accounts' + (nIss ? ' <b>' + nIss + '</b>' : '') + '</button><button type="button" class="ds-tool" id="dsManage">👥 Manage profiles</button>' + (function () { var nNt = 0; try { nNt = notTradingList({}).length; } catch (e) { } return '<button type="button" class="ds-tool" id="dsNotTrading">💤 Not trading' + (nNt ? ' <b>' + nNt + '</b>' : '') + '</button>'; })() + '<button type="button" class="ds-tool" id="dsThemes">🎨 Themes</button></div>';
+    x += '<div class="ds-tools"><button type="button" class="ds-tool" id="dsCheck">🩺 Check accounts' + (nIss ? ' <b>' + nIss + '</b>' : '') + '</button><button type="button" class="ds-tool" id="dsManage">👥 Manage profiles</button>' + (function () { var nNt = 0; try { nNt = notTradingList({}).length; } catch (e) { } return '<button type="button" class="ds-tool" id="dsNotTrading">💤 Not trading' + (nNt ? ' <b>' + nNt + '</b>' : '') + '</button>'; })() + '</div>';
     if (sugg) x += '<button type="button" class="ds-org" id="dsOrg">✨ Organise into main names <b>' + sugg + '</b></button>';
     if (drawerEdit) x += '<div class="ds-hint">Tap ✎ to rename, add a sub-folder, move under a main name or change the order. Long-press works too.</div>';
     DS_SECS.forEach(function (sec) {
@@ -3567,7 +5162,7 @@
     if (orphH) x += '<button type="button" class="ds-org ds-warn" id="dsOrph">⚠ ' + orphH + ' holding' + (orphH > 1 ? 's' : '') + ' without a folder <b>Fix</b></button>';
     var orphan = S.members.filter(function (m) { return !person(m.personId); });
     if (orphan.length) x += '<div class="ds-sec"><div class="ds-sec-h">📁 No main name</div>' + orphan.map(function (m) { return '<div class="ds-prow"><button type="button" class="ds-row ds-subf" data-scope="f:' + esc(m.id) + '" data-cls="" data-lp="f:' + esc(m.id) + '"><span class="ds-n">' + esc(m.name) + '</span></button></div>'; }).join('') + '</div>';
-    x += '<div class="ds-label ds-label2">Asset type</div><div class="ds-chips ds-cls">' + VIEW_CLS.map(function (c) { return '<button type="button" class="ds-chip' + (clsFilter === c[0] ? ' on' : '') + '" data-vcls="' + c[0] + '">' + (c[0] ? c[1] : '🧩 All') + '</button>'; }).join('') + '</div>';
+    x += '<div class="ds-label ds-label2">Asset type</div><div class="ds-chips ds-cls">' + viewClsList().map(function (c) { return '<button type="button" class="ds-chip' + (clsFilter === c[0] ? ' on' : '') + '" data-vcls="' + c[0] + '">' + (c[0] ? c[1] : '🧩 All') + '</button>'; }).join('') + '</div>';
     box.innerHTML = x;
     var lpFired = false;
     $$('[data-scope]', box).forEach(function (b) {
@@ -3577,7 +5172,7 @@
         var sec = DS_SECS.filter(function (s) { return s[0] === c; })[0];
         clsFilter = c;
         if (!v) { clsFilter = ''; setScope('', ''); }
-        else if ((tab === 'stocks' || tab === 'mfs' || tab === 'fds') && sec && sec[3]) { memberFilter = v.indexOf('f:') === 0 ? v.slice(2) : ''; personFilter = v.indexOf('p:') === 0 ? v.slice(2) : ''; holdLimit = 150; if (tab !== sec[3]) setTab(sec[3]); else render(); renderDrawerScope(); }
+        else if (oneClassTab(tab) && sec && sec[3]) { memberFilter = v.indexOf('f:') === 0 ? v.slice(2) : ''; personFilter = v.indexOf('p:') === 0 ? v.slice(2) : ''; holdLimit = 150; if (tab !== sec[3]) setTab(sec[3]); else render(); renderDrawerScope(); }
         else applyScopeValue(v);
         if (drawerIsOverlay()) closeDrawer();
       };
@@ -3598,10 +5193,9 @@
     $('#dsCheck', box).onclick = function () { if (drawerIsOverlay()) closeDrawer(); openAccountsCheck(); };
     $('#dsManage', box).onclick = function () { if (drawerIsOverlay()) closeDrawer(); openManageProfiles(); };
     $('#dsNotTrading', box).onclick = function () { if (drawerIsOverlay()) closeDrawer(); openNotTrading(); };
-    $('#dsThemes', box).onclick = function () { if (drawerIsOverlay()) closeDrawer(); openThemes(); };
     if ($('#dsOrph', box)) $('#dsOrph', box).onclick = function () { if (drawerIsOverlay()) closeDrawer(); openAccountsCheck(); };
     $$('[data-bare]', box).forEach(function (b) { b.onclick = function () { if (lpFired) { lpFired = false; return; } addSubFolderQuick(b.getAttribute('data-bare')); }; });
-    $$('[data-vcls]', box).forEach(function (b) { b.onclick = function () { var c = b.getAttribute('data-vcls'); if ((tab === 'stocks' || tab === 'mfs' || tab === 'fds') && c) { clsFilter = c; setTab('dashboard'); renderDrawerScope(); } else setClsFilter(c); if (drawerIsOverlay()) closeDrawer(); }; });
+    $$('[data-vcls]', box).forEach(function (b) { b.onclick = function () { var c = b.getAttribute('data-vcls'); if (oneClassTab(tab) && c) { clsFilter = c; setTab('dashboard'); renderDrawerScope(); } else setClsFilter(c); if (drawerIsOverlay()) closeDrawer(); }; });
   }
 
   // ---------------- 2.7: rename, sub-folders, move under a main name, organise ----------------
@@ -3702,7 +5296,7 @@
         i < S.persons.length - 1 ? { label: '↓ Move down in the list', value: 'down' } : null,
         { label: '🩺 Check accounts', value: 'check' },
         { label: '⚙ Edit details (type, colour)', value: 'edit' },
-        { label: '🗑 Delete profile…', sub: 'Move its holdings elsewhere or delete everything · Undo available', value: 'del' }
+        { label: '🗑 Delete name…', sub: 'Move its holdings to another name, keep them not under a name, or delete them · Undo available', value: 'del' }
       ].filter(Boolean), function (a) {
         if (a === 'rn') renamePerson(id);
         else if (a === 'add') addSubFolderQuick(id);
@@ -3725,7 +5319,8 @@
         nh ? { label: '⇄ Move holdings to another sub-folder…', sub: 'Pick one or many', value: 'mh' } : null,
         srcs.length > 1 ? { label: '✂ Split by broker', sub: srcs.map(brokerShort).join(', '), value: 'sp' } : null,
         { label: '⚙ Edit folder (type, colour)', value: 'edit' },
-        { label: '🗑 Delete sub-folder…', sub: nh ? nh + ' holdings: move them or delete' : 'Empty', value: 'del' }
+        { label: '🗑 Delete sub-folder…', sub: nh ? nh + ' holdings: move them or delete' : 'Empty', value: 'del' },
+        pp ? { label: '🗑 Delete main name ' + pp.name + '…', sub: 'Move its holdings to another name, keep them not under a name, or delete them', value: 'delp' } : null
       ].filter(Boolean), function (a) {
         if (a === 'rn') editSubFolder(id);
         else if (a === 'mv') moveFolderFlow(id);
@@ -3733,6 +5328,7 @@
         else if (a === 'mh') moveHoldingsFlow(id);
         else if (a === 'sp') splitFlow(id);
         else if (a === 'del') deleteFolderFlow(id);
+        else if (a === 'delp') deleteProfileFlow(pp.id);
         else memberForm(m);
       });
     }
@@ -3789,24 +5385,36 @@
     });
     var orphan = S.members.filter(function (m) { return !person(m.personId); });
     orphan.forEach(function (m) { opts.push({ label: m.name, sub: 'No person', value: 'f:' + m.id, on: memberFilter === m.id }); });
-    if (tab !== 'stocks' && tab !== 'mfs' && tab !== 'fds') VIEW_CLS.forEach(function (c) { opts.push({ label: 'Asset type: ' + (c[0] ? viewClsLabel(c[0]) : 'All'), sub: c[0] ? 'Only ' + viewClsLabel(c[0]).toLowerCase() + ', combined with the person above' : 'Stocks, funds, FDs and the rest', value: 'c:' + c[0], on: clsFilter === c[0] }); });
+    if (!oneClassTab(tab)) viewClsList().forEach(function (c) { opts.push({ label: 'Asset type: ' + (c[0] ? viewClsLabel(c[0]) : 'All'), sub: c[0] ? 'Only ' + viewClsLabel(c[0]).toLowerCase() + ', combined with the person above' : 'Stocks, funds, FDs and the rest', value: 'c:' + c[0], on: clsFilter === c[0] }); });
     picker('Show portfolio of', opts, function (v) { if (String(v).indexOf('c:') === 0) setClsFilter(v.slice(2)); else applyScopeValue(v); });
   }
   var KINDS = [['demat', 'Demat / broking'], ['mf', 'Mutual funds'], ['fd', 'Fixed deposits'], ['other', 'Other (PPF, EPF, gold…)']];
   function kindLabel(k) { return (KINDS.filter(function (x) { return x[0] === k; })[0] || KINDS[0])[1]; }
 
   // ---------------- family: persons and their folders ----------------
-  function personTotals(pid) { var ids = personFolders(pid).map(function (m) { return m.id; }); return C.summarize(S, ctx(), { memberIds: ids }); }
+  function personTotals(pid) { var ids = personFolders(pid).map(function (m) { return m.id; }); return summarizeForRender({ memberIds: ids }); }
+  function personHeatPct(t) {
+    if (heatMode !== 'day') return t.pnlPct;
+    var prev = t.value - t.dayChange;
+    return prev ? t.dayChange / prev * 100 : NaN;
+  }
+  function personStatsHtml(t) {
+    return '<div class="li-right three-lines"><span class="metric-line"><small>Total amount</small><b>' + C.fmtShort(t.value) + '</b></span><span class="metric-line"><small>' + dayWord() + ' profit</small><b class="' + cls(t.dayChange) + '">' + sgn(t.dayChange, C.fmtShort) + '</b></span><span class="metric-line"><small>Total profit</small><b class="' + cls(t.pnl) + '">' + sgn(t.pnl, C.fmtShort) + '</b></span></div>';
+  }
+  function personMetricsBlockHtml(t) {
+    return '<div class="person-metrics"><div><small>Total amount</small><b>' + C.fmtShort(t.value) + '</b></div><div><small>' + dayWord() + ' profit</small><b class="' + cls(t.dayChange) + '">' + sgn(t.dayChange, C.fmtShort) + '</b><small>' + C.fmtPct(t.dayChangePct) + '</small></div><div><small>Total profit</small><b class="' + cls(t.pnl) + '">' + sgn(t.pnl, C.fmtShort) + '</b><small>' + C.fmtPct(t.pnlPct) + '</small></div></div>';
+  }
   function personsCardHtml(t) {
     var ps = (S.persons || []).filter(function (p) { return personFolders(p.id).length; });
     if (!ps.length) return '';
     var h = '<div class="card"><h3>By person <span class="muted small">tap for combined view</span></h3>';
     ps.map(function (p) { return { p: p, t: personTotals(p.id) }; }).sort(function (a, b) { return b.t.value - a.t.value; }).forEach(function (x) {
       var p = x.p, pt = x.t, n = personFolders(p.id).length;
-      h += '<div class="list-item' + tintCls(pt.pnlPct) + '" data-person="' + esc(p.id) + '"' + retTint(pt.pnlPct) + '><div class="avatar" style="background:' + esc(p.color || '#999') + '">' + esc(initials(p.name)) + '</div>';
-      h += '<div class="grow"><div class="li-title">' + esc(p.name) + entityBadge(p) + '</div><div class="li-sub">' + n + ' folder' + (n > 1 ? 's' : '') + ' · ' + pt.rows.length + ' holdings · <span class="' + cls(pt.dayChange) + '">' + sgn(pt.dayChange, C.fmtShort) + ' today</span></div>';
+      var heatPct = personHeatPct(pt);
+      h += '<div class="list-item' + tintCls(heatPct) + '" data-person="' + esc(p.id) + '"' + retTint(heatPct) + '><div class="avatar" style="background:' + esc(p.color || '#999') + '">' + esc(initials(p.name)) + '</div>';
+      h += '<div class="grow"><div class="li-title">' + esc(p.name) + entityBadge(p) + '</div><div class="li-sub">' + n + ' folder' + (n > 1 ? 's' : '') + ' · ' + pt.rows.length + ' holdings</div>';
       h += '<div class="mini-bar"><i style="width:' + (pt.value / (t.value || 1) * 100).toFixed(1) + '%;background:' + esc(p.color || '#999') + '"></i></div></div>';
-      h += '<div class="li-right"><b>' + C.fmtShort(pt.value) + '</b><span class="' + cls(pt.pnl) + '">' + sgn(pt.pnl, C.fmtShort) + ' (' + C.fmtPct(pt.pnlPct) + ')</span></div></div>';
+      h += personStatsHtml(pt) + '</div>';
     });
     return h + '</div>';
   }
@@ -3816,10 +5424,10 @@
     var x = '<div class="dgrid">';
     var nSug = organiseSuggestions().length, hasUndo = false; try { hasUndo = !!localStorage.getItem(STATE_KEY + '_pre_org'); } catch (e) { }
     x += '<div class="card span2 org-tools"><h3>Main names &amp; sub-folders</h3><p class="hint" style="margin-top:0">A main name (e.g. Indra Devi Dugar) holds sub-folders (Indra Devi Dugar Kotak, … Mehta, … ICICI, … IFA Planet). Rename anything with ✎, use ⋯ to move an entry under a main name, ↑ ↓ for the order used in the menu. In the menu, long-press a name for the same options.</p><div class="row wrap gap"><button class="btn sm" id="famOrg"' + (nSug ? '' : ' disabled') + '>✨ Organise into main names' + (nSug ? ' (' + nSug + ')' : '') + '</button>' + '<button class="btn sm ghost" id="famCheck">🩺 Check accounts</button><button class="btn sm ghost" id="famManage">👥 Manage profiles</button>' + (hasUndo || snapList().length ? '<button class="btn sm ghost" id="famUndo">↩ Undo last change</button>' : '') + '</div></div>';
-    x += '<div class="card hero span2"><div class="lbl">Family · ' + (S.persons || []).length + ' persons · ' + S.members.length + ' folders</div><div class="big">' + C.fmtINR(all.value, 0) + '</div><div class="grid3"><div><small>Invested</small><b>' + C.fmtShort(all.invested) + '</b></div><div><small>P&amp;L</small><b>' + sgn(all.pnl, C.fmtShort) + '</b><small>' + C.fmtPct(all.pnlPct) + '</small></div><div><small>Today</small><b>' + sgn(all.dayChange, C.fmtShort) + '</b></div></div></div>';
+    x += '<div class="card hero span2"><div class="lbl">Family · ' + (S.persons || []).length + ' persons · ' + S.members.length + ' folders</div><div class="big">' + C.fmtINR(all.value, 0) + '</div><div class="grid3"><div><small>Invested</small><b>' + C.fmtShort(all.invested) + '</b></div><div><small>P&amp;L</small><b>' + sgn(all.pnl, C.fmtShort) + '</b><small>' + C.fmtPct(all.pnlPct) + '</small></div><div><small>' + dayWord() + '</small><b>' + sgn(all.dayChange, C.fmtShort) + '</b></div></div></div>';
     (S.persons || []).forEach(function (p) {
       var fs = personFolders(p.id), pt = personTotals(p.id);
-      x += '<div class="card pcard"><div class="pc-head" data-open-person="' + esc(p.id) + '"><div class="avatar lg" style="background:' + esc(p.color || '#999') + '">' + esc(initials(p.name)) + '</div><div class="grow"><div class="li-title">' + esc(p.name) + entityBadge(p) + (p.suggested ? ' <span class="badge">suggested</span>' : '') + '</div><div class="li-sub">' + esc(p.relation || p.entity || '') + ' · ' + fs.length + ' folder' + (fs.length === 1 ? '' : 's') + '</div></div><div class="li-right"><b>' + C.fmtShort(pt.value) + '</b><span class="' + cls(pt.pnl) + '">' + C.fmtPct(pt.pnlPct) + '</span></div></div>';
+      x += '<div class="card pcard"' + retTint(personHeatPct(pt)) + '><div class="pc-head" data-open-person="' + esc(p.id) + '"><div class="avatar lg" style="background:' + esc(p.color || '#999') + '">' + esc(initials(p.name)) + '</div><div class="grow"><div class="li-title">' + esc(p.name) + entityBadge(p) + (p.suggested ? ' <span class="badge">suggested</span>' : '') + '</div><div class="li-sub">' + esc(p.relation || p.entity || '') + ' · ' + fs.length + ' folder' + (fs.length === 1 ? '' : 's') + '</div></div>' + personStatsHtml(pt) + '</div>';
       if (fs.length) {
         x += '<div class="pc-folders">' + fs.map(function (m) {
           var mt = C.summarize(S, ctx(), { memberId: m.id });
@@ -3861,8 +5469,8 @@
       function draw() {
         p = person(pid); if (!p) { closeTop(); return; }
         var fs = personFolders(pid), pt = personTotals(pid);
-        var x = '<div class="card hero" style="background:linear-gradient(135deg,' + esc(p.color || '#3d6bff') + ',var(--accent2))"><div class="lbl">' + esc(p.name) + (p.entity ? ' · ' + esc(p.entity) : '') + ' · ' + fs.length + ' folders · ' + pt.rows.length + ' holdings</div><div class="big">' + C.fmtINR(pt.value, 0) + '</div>';
-        x += '<div class="grid3"><div><small>Invested</small><b>' + C.fmtShort(pt.invested) + '</b></div><div><small>P&amp;L</small><b>' + sgn(pt.pnl, C.fmtShort) + '</b><small>' + C.fmtPct(pt.pnlPct) + '</small></div><div><small>Today</small><b>' + sgn(pt.dayChange, C.fmtShort) + '</b><small>' + C.fmtPct(pt.dayChangePct) + '</small></div></div></div>';
+        var x = '<div class="card hero" style="background:linear-gradient(135deg,' + esc(p.color || '#3d6bff') + ',var(--accent2))"><div class="lbl">' + esc(p.name) + (p.entity ? ' · ' + esc(p.entity) : '') + ' · ' + fs.length + ' folders · ' + pt.rows.length + ' holdings</div>';
+        x += personMetricsBlockHtml(pt) + '</div>';
         x += '<div class="card"><h3>Folders · breakdown</h3>';
         if (!fs.length) x += '<div class="muted small">No folders yet.</div>';
         fs.map(function (m) { return { m: m, t: C.summarize(S, ctx(), { memberId: m.id }) }; }).sort(function (a, b) { return b.t.value - a.t.value; }).forEach(function (o) {
@@ -3870,6 +5478,10 @@
           x += '<div class="list-item" data-report="' + esc(o.m.id) + '"><div class="avatar" style="background:' + esc(o.m.color || '#999') + '">' + esc(initials(o.m.name)) + '</div><div class="grow"><div class="li-title">' + esc(o.m.name) + '</div><div class="li-sub">' + esc(o.m.broker || kindLabel(o.m.kind)) + ' · ' + o.t.rows.length + ' holdings' + (Object.keys(srcs).length > 1 || (Object.keys(srcs)[0] && Object.keys(srcs)[0] !== o.m.broker) ? ' · ' + Object.keys(srcs).map(function (k) { return esc(k) + ' ' + srcs[k]; }).join(', ') : '') + '</div><div class="mini-bar"><i style="width:' + (o.t.value / (pt.value || 1) * 100).toFixed(1) + '%;background:' + esc(o.m.color || '#999') + '"></i></div></div><div class="li-right"><b>' + C.fmtShort(o.t.value) + '</b><span class="' + cls(o.t.pnl) + '">' + sgn(o.t.pnl, C.fmtShort) + ' (' + C.fmtPct(o.t.pnlPct) + ')</span></div></div>';
         });
         x += '</div>';
+        var pdm = fs.filter(showDemat);
+        if (pdm.length) x += '<div class="card"><h3>Demat accounts <span class="muted small">DP ID · Client ID</span></h3>' + pdm.map(function (m) { return '<div class="dm-row"><b>' + esc(folderLabel(m, p)) + '</b>' + (m.broker && brokerShort(m.broker) !== folderLabel(m, p) ? ' <span class="ac-tag">' + esc(brokerShort(m.broker)) + '</span>' : '') + '<div>' + dematHtml(m) + '</div><button type="button" class="btn sm ghost" data-pdm="' + esc(m.id) + '">✎</button></div>'; }).join('') + '</div>';
+        var pmfRows = pt.rows.filter(function (r) { return r.type === 'mf'; });
+        if (pmfRows.length) x += '<div class="card"><h3>Mutual funds by broker / platform</h3>' + barsHtml(platformGroups(pmfRows).map(function (g, i) { return { label: g.label, value: g.val, color: Charts.PALETTE[(i + 3) % Charts.PALETTE.length], sub: g.n + (g.n === 1 ? ' scheme' : ' schemes') }; })) + '</div>';
         var clsItems = Object.keys(pt.byClass).map(function (k) { return { label: C.CLASS_LABEL[k] || k, value: pt.byClass[k], color: CLASS_COLOR[k] || '#999' }; }).sort(function (a, b) { return b.value - a.value; });
         if (clsItems.length) x += '<div class="card"><h3>Asset allocation</h3><div class="donut-wrap"><canvas id="ppDonut"></canvas>' + legend(clsItems) + '</div></div>';
         x += '<div class="btn-grid"><button class="btn" id="pp_view"' + (fs.length ? '' : ' disabled') + '>📊 Open combined dashboard</button><button class="btn ghost" id="pp_hold"' + (fs.length ? '' : ' disabled') + '>📋 All holdings</button><button class="btn ghost" id="pp_prof">🔒 Profile &amp; documents</button><button class="btn ghost" id="pp_add">+ Add folder</button><button class="btn ghost" id="pp_edit">✎ Edit person</button></div>';
@@ -3881,14 +5493,16 @@
         $('#pp_prof', body).onclick = function () { openProfile(pid); };
         $('#pp_add', body).onclick = function () { memberForm(null, null, pid); };
         $('#pp_edit', body).onclick = function () { personForm(p); };
+        bindMasks(body);
+        $$('[data-pdm]', body).forEach(function (b) { b.onclick = function () { editSubFolder(b.getAttribute('data-pdm')); }; });
       }
       entry.refresh = draw; draw();
     }, '', { size: 'wide' });
   }
   var ENT_REL = ['Self', 'Spouse', 'Father', 'Mother', 'Son', 'Daughter', 'Brother', 'Sister', 'Other'];
-  function personForm(p, onSaved) {
+  function personForm(p, onSaved, presetName) {
     var isNew = !p;
-    p = p ? JSON.parse(JSON.stringify(p)) : { id: 'p_' + C.uid(), name: '', entity: 'Individual', relation: '', color: Charts.PALETTE[(S.persons || []).length % Charts.PALETTE.length], profile: {} };
+    p = p ? JSON.parse(JSON.stringify(p)) : { id: 'p_' + C.uid(), name: presetName || '', entity: C.entityGuess(presetName || ''), relation: '', color: Charts.PALETTE[(S.persons || []).length % Charts.PALETTE.length], profile: {} };
     openSheet(isNew ? 'Add person / entity' : 'Edit ' + p.name, function (body) {
       var x = fld('Holder name (exact, as on statements)', inp('pf_name', p.name, 'text', 'placeholder="e.g. Rajiv Dugar HUF"'));
       x += '<p class="hint" style="margin-top:-6px">Folders are grouped by this exact name. "Rajiv Dugar" and "Rajiv Dugar HUF" are separate persons.</p>';
@@ -3968,10 +5582,10 @@
   // 2.6: optional lock when the app opens (and after 5 minutes in the background). PIN always works; fingerprint optional.
   var appLocked = false, hiddenAt = 0;
   function showAppLock() {
-    if (appLocked || !(S.settings.lockOnOpen && S.settings.pin && S.settings.pin.hash)) return;
+    if (appLocked || ACC || !(S.settings.lockOnOpen && S.settings.pin && S.settings.pin.hash)) return; // 2.9.0: the account sign-in replaces the PIN lock
     appLocked = true; document.body.classList.add('app-locked');
     var unlock = function () { appLocked = false; document.body.classList.remove('app-locked'); unlockedUntil = Date.now() + 5 * 60000; };
-    pinPrompt('Dugar Portfolio is locked', bioAvailable() ? 'Use your fingerprint / Face ID or enter the app PIN' : 'Enter your app PIN', function (pin, done) {
+    pinPrompt(APP_NAME + ' is locked', bioAvailable() ? 'Use your fingerprint / Face ID or enter the app PIN' : 'Enter your app PIN', function (pin, done) {
       Vault.checkPin(pin, S.settings.pin).then(function (good) { if (!good) return done('Wrong PIN'); done(); unlock(); }).catch(function (e) { done(e.message); });
     }, { bio: bioAvailable() ? function () { return Secure.bio.verify(); } : null, autoBio: true, bioDone: unlock, lockScreen: true });
   }
@@ -4057,6 +5671,10 @@
           x += '<div class="card"><h3>IDs <span class="muted small">tap to reveal</span></h3><div class="kvs">' + kv('PAN', maskedHtml(f.pan, 'pan')) + kv('Aadhaar', maskedHtml(f.aadhaar, 'aadhaar')) + (f.ckyc ? kv('CKYC', maskedHtml(f.ckyc)) : '') + '</div></div>';
           x += '<div class="card"><h3>Bank accounts</h3>' + ((f.banks || []).length ? f.banks.map(function (b) { return '<div class="sub-card"><b>' + esc(b.bank || 'Bank') + '</b>' + (b.type ? ' <span class="badge">' + esc(b.type) + '</span>' : '') + '<div class="kvs">' + kv('Account no.', maskedHtml(b.acct)) + kv('IFSC', txt(b.ifsc)) + kv('Branch', txt(b.branch)) + '</div></div>'; }).join('') : '<div class="muted small">None added.</div>') + '</div>';
           x += '<div class="card"><h3>Demat / broker accounts</h3>' + ((f.demats || []).length ? f.demats.map(function (d) { return '<div class="sub-card"><b>' + esc(d.broker || 'Broker') + '</b><div class="kvs">' + kv('Client ID', maskedHtml(d.clientId)) + kv('DP / BO ID', maskedHtml(d.boId)) + kv('Depository', txt(d.dp)) + '</div></div>'; }).join('') : '<div class="muted small">None added.</div>') + '</div>';
+          var pfs = personFolders(pid);
+          x += '<div class="card"><h3>Broker accounts · sub-folders <span class="muted small">DP ID, Client ID</span></h3>' + (pfs.length ? pfs.map(function (m) { return '<div class="sub-card"><b>' + esc(folderLabel(m, p)) + '</b>' + (m.broker && brokerShort(m.broker) !== folderLabel(m, p) ? ' <span class="badge">' + esc(brokerShort(m.broker)) + '</span>' : '') + '<div class="kvs">' + (showDemat(m) ? kv('Depository', txt(m.depository || (m.dpId ? (/^IN/i.test(m.dpId) ? 'NSDL' : 'CDSL') : ''))) + kv('DP ID', txt(m.dpId)) + kv('Client ID', maskedHtml(m.dpClientId)) : '') + (m.clientId ? kv('Trading / UCC code', maskedHtml(m.clientId)) : '') + '</div><button type="button" class="btn sm ghost" data-pfdm="' + esc(m.id) + '">✎ Edit DP ID / broker</button></div>'; }).join('') : '<div class="muted small">No sub-folders yet.</div>') + '</div>';
+          var pmf = C.summarize(S, ctx(), { memberIds: pfs.map(function (m) { return m.id; }) }).rows.filter(function (r) { return r.type === 'mf'; });
+          if (pmf.length) x += '<div class="card"><h3>Mutual funds by broker / platform</h3>' + platformGroups(pmf).map(function (g) { return '<div class="sub-card"><b>' + esc(g.label) + '</b> <span class="muted small">' + g.n + (g.n === 1 ? ' scheme' : ' schemes') + ' · ' + C.fmtShort(g.val) + '</span><div class="small">' + g.rows.map(function (r) { return esc(r.name) + (r.h.folio ? ' <span class="muted">· Folio ' + esc(r.h.folio) + '</span>' : ''); }).join('<br>') + '</div></div>'; }).join('') + '</div>';
           var n = f.nominee || {};
           x += '<div class="card"><h3>Nominee</h3><div class="kvs">' + kv('Name', txt(n.name)) + kv('Relation', txt(n.relation)) + kv('Phone', txt(n.phone)) + kv('Share', txt(n.share)) + '</div></div>';
           x += '<div class="card"><h3>Insurance &amp; notes</h3>' + kv('Insurance', '<div class="pre">' + txt(f.insurance) + '</div>') + kv('Other notes', '<div class="pre">' + txt(f.notes) + '</div>') + '</div>';
@@ -4065,6 +5683,7 @@
           body.innerHTML = x;
           bindMasks(body);
           $('#pr_edit', body).onclick = function () { profileForm(pid); };
+          $$('[data-pfdm]', body).forEach(function (b) { b.onclick = function () { editSubFolder(b.getAttribute('data-pfdm')); }; });
           $('#pr_scan', body).onclick = function () { $('#pr_scanIn', body).click(); };
           $('#pr_scanIn', body).onchange = function (e) { var fl = (e.target.files || [])[0]; e.target.value = ''; if (fl) scanIdCard(pid, fl); };
           $('#docAdd', body).onclick = function () { $('#docIn', body).click(); };
@@ -4190,20 +5809,20 @@
   // ---------------- install (Android / iOS / desktop) ----------------
   function isIOS() { return /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1); }
   function doInstall() {
-    if (isStandalone()) return toast('Dugar Portfolio is already installed');
+    if (isStandalone()) return toast(APP_NAME + ' is already installed');
     if (installEvt) {
       var ev = installEvt; installEvt = null;
       ev.prompt();
-      (ev.userChoice || Promise.resolve()).then(function (c) { if (c && c.outcome === 'accepted') toast('Installing Dugar Portfolio…'); renderInstall(); });
+      (ev.userChoice || Promise.resolve()).then(function (c) { if (c && c.outcome === 'accepted') toast('Installing ' + APP_NAME + '…'); renderInstall(); });
       return;
     }
     showInstallHelp();
   }
   function showInstallHelp() {
     var ua = navigator.userAgent, ios = isIOS(), android = /android/i.test(ua), edge = /Edg\//.test(ua), firefox = /firefox|fxios/i.test(ua), safariMac = !ios && /Macintosh/.test(ua) && /Safari/.test(ua) && !/Chrome|Chromium|Edg/.test(ua);
-    openSheet('Install Dugar Portfolio', function (body) {
-      var x = '<div class="install-hero"><img src="icons/icon-192.png" alt=""><div><b>Dugar Portfolio</b><div class="hint">Opens full-screen like an app, works offline for viewing. Data stays on this device.</div></div></div>';
-      if (ios) x += '<div class="card"><h3>iPhone / iPad</h3><ol class="steps"><li>Open this page in <b>Safari</b>' + (/CriOS|FxiOS|EdgiOS/.test(ua) ? ' (on iOS 16.4+ Chrome/Edge also work via their Share menu)' : '') + '.</li><li>Tap the <b>Share</b> button <span class="kbd">⬆︎</span> (bottom bar, or top on iPad).</li><li>Scroll and tap <b>Add to Home Screen</b> <span class="kbd">＋</span>.</li><li>Keep the name <b>Dugar Portfolio</b> and tap <b>Add</b>.</li></ol></div>';
+    openSheet('Install ' + APP_NAME, function (body) {
+      var x = '<div class="install-hero"><img src="icons/icon-192.png" alt=""><div><b>' + APP_NAME + '</b><div class="hint">Opens full-screen like an app, works offline for viewing. Data stays on this device.</div></div></div>';
+      if (ios) x += '<div class="card"><h3>iPhone / iPad</h3><ol class="steps"><li>Open this page in <b>Safari</b>' + (/CriOS|FxiOS|EdgiOS/.test(ua) ? ' (on iOS 16.4+ Chrome/Edge also work via their Share menu)' : '') + '.</li><li>Tap the <b>Share</b> button <span class="kbd">⬆︎</span> (bottom bar, or top on iPad).</li><li>Scroll and tap <b>Add to Home Screen</b> <span class="kbd">＋</span>.</li><li>Keep the name <b>' + APP_NAME + '</b> and tap <b>Add</b>.</li></ol></div>';
       else if (android) x += '<div class="card"><h3>Android</h3><ol class="steps"><li>Open in <b>Chrome</b> (or Edge / Samsung Internet).</li><li>Tap the menu <span class="kbd">⋮</span>.</li><li>Tap <b>Install app</b> (or <b>Add to Home screen</b> → Install).</li></ol><p class="hint">If the option is missing, reload the page once and wait a few seconds.</p></div>';
       else if (safariMac) x += '<div class="card"><h3>Mac · Safari</h3><ol class="steps"><li>Menu <b>File → Add to Dock…</b> (Safari 17+).</li><li>Or use Chrome / Edge for the Install button.</li></ol></div>';
       else if (firefox) x += '<div class="card"><h3>Firefox</h3><p class="hint">Firefox on desktop cannot install web apps. Open this page in <b>Chrome</b> or <b>Edge</b> and use Install.</p></div>';
@@ -4226,7 +5845,7 @@
   // ---------------- pull to refresh ----------------
   function setupPTR() {
     var startY = null, dist = 0, ptr = $('#ptr');
-    document.addEventListener('touchstart', function (e) { if (window.scrollY <= 0 && !sheetStack.length && (tab === 'dashboard' || tab === 'holdings' || tab === 'reports' || tab === 'news')) startY = e.touches[0].clientY; else startY = null; }, { passive: true });
+    document.addEventListener('touchstart', function (e) { if (window.scrollY <= 0 && !sheetStack.length && !document.body.classList.contains('drawer-open')) startY = e.touches[0].clientY; else startY = null; }, { passive: true });
     document.addEventListener('touchmove', function (e) { if (startY === null) return; dist = e.touches[0].clientY - startY; if (dist > 0) ptr.style.height = Math.min(70, dist / 2) + 'px'; }, { passive: true });
     document.addEventListener('touchend', function () {
       if (startY === null) return;
@@ -4294,116 +5913,10 @@
       img.src = url;
     });
   }
-  // v2.7.4: second OCR pass in sparse-text mode (finds table cells like 'Maturity Amount | INR 6,01,609' that block mode skips)
-  function ocrSparse(file) {
-    return imageToCanvas(file).then(function (c) {
-      var g = c.getContext('2d'), d = g.getImageData(0, 0, c.width, c.height), a = d.data;
-      for (var i = 0; i < a.length; i += 4) { var y = 0.299 * a[i] + 0.587 * a[i + 1] + 0.114 * a[i + 2]; y = y > 170 ? 255 : (y < 110 ? 0 : (y - 110) * 255 / 60); a[i] = a[i + 1] = a[i + 2] = y; }
-      g.putImageData(d, 0, 0);
-      return getOcrWorker().then(function (w) {
-        return w.setParameters({ tessedit_pageseg_mode: '11' }).then(function () { return w.recognize(c); }).then(function (r) {
-          return w.setParameters({ tessedit_pageseg_mode: '3' }).then(function () { return (r && r.data && r.data.text) || ''; });
-        });
-      });
-    });
-  }
   function ocrCanvas(c, onProg) {
     return getOcrWorker().then(function (w) { ocrProg = onProg; return w.recognize(c); }).then(function (r) { ocrProg = null; return (r && r.data && r.data.text) || ''; });
   }
-  // 2.8.1: one OCR pass with a page-segmentation mode; returns text + word boxes (for table columns)
-  function ocrPass(c, psm, onProg) {
-    return getOcrWorker().then(function (w) {
-      ocrProg = onProg;
-      var setP = function (m) { return Promise.resolve(w.setParameters ? w.setParameters({ tessedit_pageseg_mode: m }) : 0).catch(function () { }); };
-      return setP(psm).then(function () { return w.recognize(c, {}, { text: true, blocks: true }); })
-        .then(function (r) { ocrProg = null; return setP('3').then(function () { var d = (r && r.data) || {}; return { text: d.text || '', words: FP.wordsOf(d) }; }); },
-          function (e) { ocrProg = null; return setP('3').then(function () { throw e; }); });
-    });
-  }
-  // 2.8.1: clean a page image up for OCR (js/ocrprep.js): crop dark status / navigation bars and the viewer's grey
-  // surround, upscale to ~2400 px wide, stretch contrast, then either an adaptive threshold ('bin') or a gamma
-  // darkening ('gray') so light-grey italic table values become readable. Table borders are removed.
-  function prepCanvas(src, opts) {
-    var g0 = src.getContext('2d').getImageData(0, 0, src.width, src.height);
-    var r = OcrPrep.prepare(OcrPrep.toGray(g0.data, src.width, src.height), src.width, src.height, opts);
-    var c = document.createElement('canvas'); c.width = r.w; c.height = r.h;
-    var cx = c.getContext('2d'), id = cx.createImageData(r.w, r.h); OcrPrep.grayToRgba(r.g, id.data); cx.putImageData(id, 0, 0);
-    return c;
-  }
-  // passes tried in order until every core FD field is found; tuned on real Union Bank advice screenshots
-  var FD_PASSES = [
-    { mode: 'gray', targetW: 2400, psm: '3', label: 'reading the page' },
-    { mode: 'gray', targetW: 3000, maxScale: 4, psm: '11', label: 'reading the table cells' },
-    { mode: 'bin', targetW: 2000, psm: '3', label: 'sharpened scan' },
-    { raw: true, psm: '3', label: 'original image' }
-  ];
-  function fdComplete(r) { return r && (r.principal > 0 && !r.principalDerived) && r.maturityAmount > 0 && r.rate > 0 && r.startDate && r.maturityDate; }
-  /* scan FD receipt page images (canvases) -> { result, text, passes }. Each pass is parsed with its word boxes; results
-   * are merged (pass with most fields first, gaps filled from the others, a value two passes agree on wins). */
-  function scanFdCanvases(canvases, onStatus) {
-    var results = [], texts = [], i = 0;
-    function next() {
-      if (i >= FD_PASSES.length) return done();
-      var ps = FD_PASSES[i++], k = 0, txt = '', words = [], ch = Promise.resolve();
-      canvases.forEach(function (src, pi) {
-        ch = ch.then(function () {
-          var c = ps.raw ? src : prepCanvas(src, ps);
-          return ocrPass(c, ps.psm, function (p) { onStatus('Scan ' + i + '/' + FD_PASSES.length + ' · ' + ps.label + (canvases.length > 1 ? ' · page ' + (pi + 1) : '') + ' · ' + p + '%'); });
-        }).then(function (o) { k++; txt += o.text + '\n'; words = words.concat(o.words.map(function (w) { return Object.assign({}, w, { y0: w.y0 + pi * 1e5, y1: w.y1 + pi * 1e5 }); })); });
-      });
-      return ch.then(function () {
-        var r = parseFdText(txt, { words: words }); r.passLabel = ps.label; results.push(r); texts.push('— ' + ps.label + ' —\n' + txt.trim());
-        if (fdComplete(FP.mergeResults(results))) return done();
-        return next();
-      }, function (e) { if (!results.length && i >= FD_PASSES.length) throw e; return next(); });
-    }
-    function done() { return { result: FP.mergeResults(results), text: texts.join('\n\n'), passes: results.length }; }
-    return next();
-  }
-  function fileToCanvas(file) { return imageToCanvas(file, 4000); }
-  // PDF text layer with positions (exact text, no OCR): lines + word boxes in top-down page coordinates
-  function pdfTextWords(file) {
-    var lib = window.pdfjsLib; if (!lib) return Promise.reject(new Error('PDF reader not loaded'));
-    lib.GlobalWorkerOptions.workerSrc = 'lib/pdf.worker.min.js';
-    return readAsArrayBuffer(file).then(function (buf) {
-      var task = lib.getDocument({ data: new Uint8Array(buf), isEvalSupported: false });
-      task.onPassword = function (cb) { var pw = window.prompt('This PDF is password-protected. Enter the password:'); if (pw === null) { task.destroy(); return; } cb(pw); };
-      return task.promise;
-    }).then(function (pdf) {
-      var words = [], lines = [], off = 0, ch = Promise.resolve();
-      for (var n = 1; n <= Math.min(pdf.numPages, 5); n++) (function (k) {
-        ch = ch.then(function () { return pdf.getPage(k); }).then(function (pg) {
-          var vp = pg.getViewport({ scale: 1 });
-          return pg.getTextContent().then(function (tc) {
-            lines = lines.concat(C.pdfItemsToLines(tc.items));
-            tc.items.forEach(function (it) {
-              if (!it.str || !it.str.trim()) return; var t = it.transform, hgt = Math.abs(t[3]) || it.height || 10;
-              // one box per item; split items on runs of spaces so table cells keep their own x
-              var x = t[4], cw = (it.width || it.str.length * hgt * 0.5) / Math.max(1, it.str.length);
-              it.str.split(/(\s+)/).forEach(function (part) { if (part.trim()) words.push({ text: part, x0: x, x1: x + part.length * cw, y0: off + vp.height - t[5] - hgt, y1: off + vp.height - t[5] }); x += part.length * cw; });
-            });
-            off += vp.height + 50;
-          });
-        });
-      })(n);
-      return ch.then(function () { return { text: lines.join('\n'), words: words }; });
-    });
-  }
-  // FD receipt -> parsed result. PDF: text layer first (exact), OCR only for a scanned PDF. Photo: multi-pass OCR.
-  function scanFdFile(file, onStatus) {
-    var isPdf = /pdf/i.test(file.type) || /\.pdf$/i.test(file.name || '');
-    if (isPdf) {
-      onStatus('Reading PDF…');
-      return pdfTextWords(file).then(function (o) {
-        if (o.text.replace(/\s/g, '').length >= 40) { var r = parseFdText(o.text, { words: o.words }); r.fromPdfText = true; return { result: r, text: o.text, passes: 0 }; }
-        onStatus('Scanned PDF · starting scanner…');
-        return pdfToCanvases(file, 3).then(function (cs) { return scanFdCanvases(cs, onStatus); });
-      });
-    }
-    onStatus('Starting scanner…');
-    return fileToCanvas(file).then(function (c) { return scanFdCanvases([c], onStatus); });
-  }
-  function pdfToCanvases(file, maxPages) {
+  function pdfToCanvases(file, maxPages, scale) {
     var lib = window.pdfjsLib; if (!lib) return Promise.reject(new Error('PDF reader not loaded'));
     lib.GlobalWorkerOptions.workerSrc = 'lib/pdf.worker.min.js';
     return readAsArrayBuffer(file).then(function (buf) {
@@ -4414,7 +5927,7 @@
       var out = [], n = Math.min(pdf.numPages, maxPages || 3), ch = Promise.resolve();
       for (var i = 1; i <= n; i++) (function (k) {
         ch = ch.then(function () { return pdf.getPage(k); }).then(function (pg) {
-          var vp = pg.getViewport({ scale: 2 }), c = document.createElement('canvas'); c.width = vp.width; c.height = vp.height;
+          var vp = pg.getViewport({ scale: scale || 2 }), c = document.createElement('canvas'); c.width = vp.width; c.height = vp.height;
           return pg.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise.then(function () { out.push(c); });
         });
       })(i);
@@ -4445,60 +5958,119 @@
   // ---------------- FD receipt parsing (2.8.0: moved to js/fdparse.js so it can be tested with node) ----------------
   var FP = window.FdParse, BANKS = FP.BANKS, parseFdText = FP.parseFdText, tenureBetween = FP.tenureBetween;
 
+  // ---------------- 2.8.1: FD receipt OCR pipeline ----------------
+  // Phone screenshots of bank advices are small and the values are light grey italic in a table (header row above
+  // the value row). Raw OCR reads only the bold labels and the FD number. So: 1) upscale 2-3x, grey + contrast
+  // stretch + darken light grey (js/fdocr.js), read the page; 2) find the FD table's value row, cut it into cells
+  // at the table borders and read each cell on its own (single-line mode), retrying an empty cell thresholded;
+  // 3) only if still few fields: a thresholded full-page pass and the sparse-text pass. PDFs: text layer first.
+  var FO = window.FdOcr;
+  function fdImageCanvas(file) {
+    return new Promise(function (res, rej) {
+      var url = URL.createObjectURL(file), img = new Image();
+      img.onload = function () {
+        var sc = FO.scaleFor(img.width, img.height);
+        var c = document.createElement('canvas'); c.width = Math.max(1, Math.round(img.width * sc)); c.height = Math.max(1, Math.round(img.height * sc));
+        var g = c.getContext('2d'); g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high'; g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+        g.drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url); res(c);
+      };
+      img.onerror = function () { URL.revokeObjectURL(url); rej(new Error('Could not open the image')); };
+      img.src = url;
+    });
+  }
+  function dataToCanvas(data, w, h) { var c = document.createElement('canvas'); c.width = w; c.height = h; c.getContext('2d').putImageData(new ImageData(data, w, h), 0, 0); return c; }
+  function ocrRead(src, psm, onProg) {
+    return getOcrWorker().then(function (w) {
+      return Promise.resolve(w.setParameters({ tessedit_pageseg_mode: String(psm || 3) })).then(function () { ocrProg = onProg || null; return w.recognize(src); })
+        .then(function (r) { ocrProg = null; var d = (r && r.data) || {}; return Promise.resolve(psm && psm !== 3 ? w.setParameters({ tessedit_pageseg_mode: '3' }) : null).then(function () { return d; }); },
+          function (e) { ocrProg = null; return Promise.resolve(w.setParameters({ tessedit_pageseg_mode: '3' })).then(function () { throw e; }); });
+    });
+  }
+  // 2.19.17: keep scanning (more passes) until the money fields are found, not just any five fields
+  function fdComplete(r) { return !!(r && r.bank && r.rate > 0 && r.startDate && r.maturityDate && (r.principal > 0 || r.maturityAmount > 0) && (r.maturityAmount > 0 || (r.principal > 0 && !r.principalDerived))); }
+  // canvas (photo, or a rendered PDF page) -> OCR text for the FD parser
+  function fdOcrCanvas(c, onStatus, label) {
+    onStatus = onStatus || function () { };
+    var W = c.width, H = c.height, orig = c.getContext('2d').getImageData(0, 0, W, H).data;
+    var p1 = new Uint8ClampedArray(orig); FO.prep(p1, W, H, { mode: 'stretch' });
+    var text = '', lines = [];
+    return ocrRead(dataToCanvas(p1, W, H), 3, function (p) { onStatus((label || 'Scanning') + ' · ' + p + '%'); }).then(function (d) {
+      text = d.text || ''; lines = d.lines || [];
+      var r = parseFdText(text);
+      if (r.tableRow && r.principal > 0 && r.maturityAmount > 0 && r.rate > 0 && r.maturityDate) return '';
+      var L = FO.valueRowLine(lines);
+      if (!L) return '';
+      onStatus('Reading the FD table…');
+      var lh = Math.max(8, L.bbox.y1 - L.bbox.y0), y0 = Math.max(0, Math.round(L.bbox.y0 - lh * 0.5)), y1 = Math.min(H, Math.round(L.bbox.y1 + lh * 0.5));
+      var cells = FO.bandCells(p1, W, H, y0, y1, lh);
+      if (cells.length < 3) {
+        var band = FO.crop(orig, W, H, { x: 0, y: y0, w: W, h: y1 - y0 }, 2); FO.prep(band.data, band.w, band.h, { mode: 'stretch' });
+        return ocrRead(dataToCanvas(band.data, band.w, band.h), 7).then(function (d2) { return 'FD table row: ' + String(d2.text || '').replace(/\n+/g, ' '); });
+      }
+      var vals = [];
+      return cells.reduce(function (ch, cb, i) {
+        return ch.then(function () {
+          var k = cb.h < 60 ? 2 : 1, cr = FO.crop(orig, W, H, cb, k); FO.prep(cr.data, cr.w, cr.h, { mode: 'stretch' });
+          return ocrRead(dataToCanvas(cr.data, cr.w, cr.h), 7).then(function (d3) {
+            var t = String(d3.text || '').replace(/\s+/g, ' ').trim();
+            if (t) { vals[i] = t; return; }
+            var cr2 = FO.crop(orig, W, H, cb, k); FO.prep(cr2.data, cr2.w, cr2.h, { mode: 'binary', thr: 170 });
+            return ocrRead(dataToCanvas(cr2.data, cr2.w, cr2.h), 7).then(function (d4) { vals[i] = String(d4.text || '').replace(/\s+/g, ' ').trim(); });
+          });
+        });
+      }, Promise.resolve()).then(function () { return 'FD table row: ' + vals.map(function (v) { return v || ''; }).join(' | '); });
+    }).then(function (row) {
+      var all = text + (row ? '\n' + row : '');
+      if (fdComplete(parseFdText(all))) return all;
+      // still thin: thresholded full page, then sparse text (cells anywhere on the page)
+      onStatus('Reading the page again…');
+      // 2.19.15: dark text only (thr 80) – tables with tinted label cells (Union Bank 'Fixed Deposit Details')
+      // are skipped by the scanner after the contrast stretch turns the tint grey
+      var pd = new Uint8ClampedArray(orig); FO.prep(pd, W, H, { mode: 'binary', thr: 80 });
+      return ocrRead(dataToCanvas(pd, W, H), 3).then(function (d0) {
+        all += '\n' + (d0.text || '');
+        if (fdComplete(parseFdText(all))) return all;
+        return more();
+      }, more);
+      function more() {
+      var p2 = new Uint8ClampedArray(orig); FO.prep(p2, W, H, { mode: 'binary', thr: 215 });
+      var pc = dataToCanvas(p2, W, H);
+      return ocrRead(pc, 3).then(function (d5) {
+        all += '\n' + (d5.text || '');
+        if (fdComplete(parseFdText(all))) return all;
+        return ocrRead(pc, 11).then(function (d6) { return all + '\n' + (d6.text || ''); });
+      }).catch(function () { return all; });
+      }
+    });
+  }
+  // FD receipt file -> text: PDF text layer first (OCR of the rendered pages only when it has too little),
+  // photos through fdOcrCanvas
+  function fdFileToText(file, onStatus) {
+    onStatus = onStatus || function () { };
+    var isPdf = /pdf/i.test(file.type) || /\.pdf$/i.test(file.name || '');
+    if (isPdf) {
+      onStatus('Reading PDF…');
+      return readPdf(file).then(function (lines) { return (lines || []).join('\n'); }, function () { return ''; }).then(function (t) {
+        if (t.replace(/\s/g, '').length >= 40 && fdComplete(parseFdText(t))) return t;
+        onStatus('Scanned PDF · starting scanner…');
+        return pdfToCanvases(file, 2, 3).then(function (cs) {
+          var all = t, ch = Promise.resolve();
+          cs.forEach(function (c, i) { ch = ch.then(function () { return fdOcrCanvas(c, onStatus, 'Scanning page ' + (i + 1) + ' / ' + cs.length); }).then(function (tx) { all += '\n' + tx; }); });
+          return ch.then(function () { return all; });
+        });
+      });
+    }
+    onStatus('Starting scanner…');
+    return fdImageCanvas(file).then(function (c) { return fdOcrCanvas(c, onStatus, 'Scanning photo'); });
+  }
+
   // FD form scanner block (called from openForm for type 'fd')
   function fdScanHtml(h) {
-    return '<div class="card soft scan-box"><b>📷 Scan FD receipt</b><div class="hint">PDF or photo of the FD receipt / advice. It is read on this device and the details are filled in below; the file is saved in Documents › FD receipts.</div>' +
+    var ren = !!h.renewedFrom;
+    return '<div class="card soft scan-box' + (ren ? ' ren-box' : '') + '">' + (ren ? '<b>📎 Renewal advice copy</b><div class="hint">Scan or attach the bank’s renewal advice (PDF / photo). The new FD is filled in from it (same person and bank; new principal is usually the old maturity value, new dates) and the copy is saved with both the old and the new FD.</div>' : '<b>📷 Scan FD receipt</b><div class="hint">PDF or photo of the FD receipt / advice. It is read on this device and the details are filled in below; the file is saved in Documents › FD receipts.</div>') +
       '<div class="row mt"><button type="button" class="btn sm grow" id="fd_pick">📄 Choose PDF / photo</button><button type="button" class="btn sm ghost grow" id="fd_camb">📷 Camera</button></div>' +
       '<input type="file" id="fd_file" accept="application/pdf,image/*" hidden><input type="file" id="fd_cam" accept="image/*" capture="environment" hidden>' +
       '<div id="fd_scan_out" class="hint mt"></div><div id="fd_docs" class="mt"></div></div>';
-  }
-  // 2.8.1: file a new FD under the holder (person) and the bank (bank sub-account of that person). The plan is shown in
-  // the form, prefilled and editable; a missing person or bank sub-account is created on Add only when ticked.
-  function bindFdFiling(body, st) {
-    var box = $('#fd_filing', body); if (!box) return;
-    var M = window.FdMatch, edited = { p: false, b: false };
-    var folderPerson = function () { var pp = personOf($('#f_member', body).value); return pp ? pp.name : ''; };
-    box.innerHTML = '<b>📂 File this FD under</b><div class="grid2 mt">' + fld('Person (holder)', '<input id="ff_person" list="ff_plist" autocomplete="off"><datalist id="ff_plist">' + (S.persons || []).map(function (pp) { return '<option value="' + esc(pp.name) + '">'; }).join('') + '</datalist>') + fld('Bank', inp('ff_bank', '', 'text', 'autocomplete="off"')) + '</div>' +
-      '<div id="ff_plan" class="hint"></div><label class="row gap small mt"><input type="checkbox" id="ff_on" checked> File automatically (creates the person / bank sub-account if needed)</label>';
-    var pi = $('#ff_person', box), bi = $('#ff_bank', box), on = $('#ff_on', box);
-    pi.value = folderPerson(); bi.value = $('#f_bank', body).value;
-    function plan() {
-      var nm = pi.value.trim(), bk = bi.value.trim(), p = nm ? M.matchPerson(nm, S.persons) : null;
-      var f = p && bk ? M.findBankFolder(S.members, p.id, bk) : null;
-      return { name: nm, bank: bk, bankName: M.bankName(bk) || bk, person: p, folder: f };
-    }
-    function draw() {
-      var pl = plan(), t;
-      if (!pl.name) t = 'Type the holder’s name to file it.';
-      else if (!pl.bank) t = (pl.person ? '✓ ' + esc(pl.person.name) : '➕ New person <b>' + esc(M.titleCase(pl.name)) + '</b>') + ' › type the bank.';
-      else t = (pl.person ? '✓ <b>' + esc(pl.person.name) + '</b>' : '➕ New person <b>' + esc(M.titleCase(pl.name)) + '</b>') + ' › ' +
-        (pl.folder ? '✓ <b>' + esc(pl.folder.name) + '</b>' : '➕ New bank sub-account <b>' + esc((pl.person ? pl.person.name : M.titleCase(pl.name)) + ' · ' + pl.bankName) + '</b>');
-      $('#ff_plan', box).innerHTML = t;
-      box.classList.toggle('off', !on.checked);
-    }
-    pi.oninput = function () { edited.p = true; draw(); }; bi.oninput = function () { edited.b = true; draw(); }; on.onchange = draw;
-    $('#f_bank', body).addEventListener('input', function () { if (!edited.b) { bi.value = this.value; draw(); } });
-    $('#f_member', body).addEventListener('change', function () { if (!edited.p && !st.holder) { pi.value = folderPerson(); draw(); } });
-    st.onScan = function (r) {
-      if (r.holder && !edited.p) { var mp = M.matchPerson(r.holder, S.persons); pi.value = mp ? mp.name : M.titleCase(r.holder); }
-      if (r.bank && !edited.b) bi.value = r.bank;
-      draw();
-    };
-    // called on Add: returns the folder id to use (creating person / sub-account), or '' to keep the folder picked
-    st.fileFd = function () {
-      if (!on.checked) return '';
-      var pl = plan(); if (!pl.name) return '';
-      var p = pl.person || newMainPerson(M.titleCase(pl.name));
-      if (!pl.bank) { var anyFd = personFolders(p.id).filter(function (m) { return m.kind === 'fd'; })[0]; return anyFd ? anyFd.id : (personFolders(p.id)[0] || {}).id || ''; }
-      var f = M.findBankFolder(S.members, p.id, pl.bank);
-      if (!f) {
-        var used = {}; S.members.forEach(function (x) { used[x.color] = 1; });
-        f = { id: C.uid(), name: p.name + ' · ' + pl.bankName, relation: p.relation || '', color: Charts.PALETTE.filter(function (c) { return !used[c]; })[0] || Charts.PALETTE[S.members.length % Charts.PALETTE.length], personId: p.id, kind: 'fd', broker: pl.bankName };
-        S.members.push(f); toast('New sub-account: ' + f.name);
-      }
-      return f.id;
-    };
-    draw();
   }
   function bindFdScan(body, h, st) {
     var out = $('#fd_scan_out', body);
@@ -4508,54 +6080,30 @@
       if (file.size > 25 * 1048576) return toast('File is over 25 MB');
       st.files.push(file);
       out.innerHTML = '⏳ Reading ' + esc(file.name || 'file') + '…';
-      scanFdFile(file, function (msg) { out.textContent = '⏳ ' + msg; }).then(function (sc) {
-        var r = sc.result, text = sc.text, got = [];
+      fdFileToText(file, function (msg) { out.textContent = '⏳ ' + msg; }).then(function (text) {
+        var r = parseFdText(text), got = [];
         if (r.bank) { setV('f_bank', r.bank); got.push('bank'); }
         if (r.principal) { setV('f_p', r.principal); got.push((r.principalDerived ? 'principal (calculated, edit if different) ' : 'principal ') + C.fmtINR(r.principal, 0)); }
-        if (r.rate) { setV('f_rate', r.rate); got.push(r.rate + '%' + (r.rateGuessed ? ' (check: decimal point read from the amounts)' : '')); }
+        if (r.rate) { setV('f_rate', r.rate); got.push(r.rate + '%'); }
         if (r.startDate) { setV('f_start', isoDay(r.startDate)); got.push('start ' + fmtLocal(r.startDate)); }
         if (r.maturityDate) { setV('f_mdate', isoDay(r.maturityDate)); got.push('maturity ' + fmtLocal(r.maturityDate)); }
         if (r.tenureMonths !== undefined) { setV('f_tm', r.tenureMonths); setV('f_td', r.tenureDays || 0); }
-        if (r.compounding) { var sc2 = $('#f_comp', body); if (sc2) { sc2.value = r.compounding; sc2.dispatchEvent(new Event('change', { bubbles: true })); } }
+        if (r.compounding) { var sc = $('#f_comp', body); if (sc) { sc.value = r.compounding; sc.dispatchEvent(new Event('change', { bubbles: true })); } }
         if (r.fdNo) { setV('f_fdno', r.fdNo); got.push('FD no. ' + r.fdNo); }
         if (r.nominee) { setV('f_nominee', r.nominee); got.push('nominee ' + r.nominee); }
         if (r.maturityAmount) { setV('f_mamt', r.maturityAmount); got.push('maturity amount ' + C.fmtINR(r.maturityAmount, 0)); }
-        // 2.8.1: show which fields were found and mark the empty ones
-        var FL = [['f_bank', 'Bank', r.bank], ['f_p', 'Principal', r.principal], ['f_rate', 'Rate', r.rate], ['f_start', 'Start date', r.startDate], ['f_mdate', 'Maturity date', r.maturityDate], ['f_mamt', 'Maturity amount', r.maturityAmount], ['f_fdno', 'FD no.', r.fdNo]];
-        FL.forEach(function (f) {
-          var e = $('#' + f[0], body); if (!e) return; var fld0 = e.closest('.field') || e;
-          fld0.classList.remove('scan-hit', 'scan-miss'); fld0.classList.add(f[2] ? 'scan-hit' : 'scan-miss');
-          if (!e._scanBound) { e._scanBound = 1; e.addEventListener('input', function () { if (e.value) fld0.classList.remove('scan-miss'); }); }
-        });
-        var nGot = FL.filter(function (f) { return f[2]; }).length;
-        var chips = '<div class="scan-chips">' + FL.map(function (f) { return '<span class="chip ' + (f[2] ? 'ok' : 'miss') + '">' + (f[2] ? '✓ ' : '✗ ') + esc(f[1]) + '</span>'; }).join('') + '</div>';
-        out.innerHTML = (got.length ? '✅ Found ' + nGot + ' of ' + FL.length + ': ' + esc(got.join(' · ')) + '. <b>Please check the fields before saving.</b>' :
-          '⚠️ Could not read FD details from this file. The file will still be saved with the FD; fill the fields by hand.') + chips +
-          (nGot < FL.length ? '<div class="hint warn-t">Fields marked in orange were not found on the receipt: please fill them in.</div>' : '') +
-          (r.holder ? '<div class="hint">Holder on receipt: ' + esc(r.holder) + '</div>' : '') +
-          (r.warnings || []).map(function (w) { return '<div class="hint warn-t">⚠️ ' + esc(w) + '</div>'; }).join('') +
-          (sc.passes > 1 ? '<div class="hint">Read in ' + sc.passes + ' passes (faint or small print).</div>' : (r.fromPdfText ? '<div class="hint">Read from the PDF text (no OCR needed).</div>' : ''));
-        out.innerHTML += '<details class="mt"><summary>Text read from the file</summary><div class="pre small">' + esc(text.slice(0, 6000)) + '</div></details>';
-        st.holder = r.holder || ''; if (st.onScan) st.onScan(r);
-        // v2.7.5: name on the receipt vs the folder picked -> warn and offer the right person's folder
-        if (!st.autoFile) (function () {
-          var low = ' ' + String(text).toLowerCase().replace(/[^a-z]+/g, ' ') + ' ', best = null;
-          (S.persons || []).forEach(function (pp) {
-            var nm = String(pp.name || '').toLowerCase().replace(/[^a-z]+/g, ' ').trim(); if (nm.split(' ').length < 2) return;
-            var re = new RegExp(' ' + nm + ' ', 'g'), m;
-            while ((m = re.exec(low))) { var pre = low.slice(Math.max(0, m.index - 22), m.index); if (/(nominee( name)?|c o|co|s o|w o|d o|guardian)\s*$/.test(pre)) continue; if (!best || m.index < best.at || (m.index === best.at && nm.length > best.len)) best = { p: pp, at: m.index, len: nm.length }; break; }
-          });
-          var sel = $('#f_member', body); if (!best || !sel) return;
-          var cur = personOf(sel.value); if (cur && cur.id === best.p.id) return;
-          var fs = personFolders(best.p.id); if (!fs.length) return;
-          var tgt = fs.filter(function (m) { return m.kind === 'fd'; })[0] || fs.filter(function (m) { return /bank|fd/i.test(m.name); })[0] || fs[0];
-          var w = document.createElement('div'); w.className = 'card soft mt'; w.style.border = '1px solid var(--loss)';
-          w.innerHTML = '⚠️ <b>Name on receipt: ' + esc(best.p.name) + '</b>, but the folder picked is <b>' + esc(cur ? cur.name : (member(sel.value) || {}).name || '—') + '</b>.<div class="row mt"><button type="button" class="btn sm grow" id="fd_fixmem">Move to ' + esc(tgt.name) + '</button><button type="button" class="btn sm ghost grow" id="fd_keepmem">Keep as is</button></div>';
-          out.appendChild(w);
-          $('#fd_fixmem', w).onclick = function () { sel.value = tgt.id; sel.dispatchEvent(new Event('change', { bubbles: true })); w.innerHTML = '✅ Folder changed to <b>' + esc(tgt.name) + '</b>.'; };
-          $('#fd_keepmem', w).onclick = function () { w.remove(); };
-          toast('Receipt name: ' + best.p.name + ' — check the folder');
-        })();
+        if (r.maturityInstr) { setV('f_minstr', r.maturityInstr); got.push('on maturity: ' + fdInstrLabel(r.maturityInstr).toLowerCase()); }
+        if (r.holder) got.push('holder ' + r.holder);
+        if (r.tenurePrinted) got.push('tenure ' + [r.tenurePrinted.m ? r.tenurePrinted.m + ' months' : '', r.tenurePrinted.d ? r.tenurePrinted.d + ' days' : ''].filter(Boolean).join(' '));
+        if (r.renewal) got.push('renewal advice' + (r.firstValueDate ? ' (first deposited ' + fmtLocal(r.firstValueDate) + ', this term starts ' + fmtLocal(r.startDate) + ')' : ''));
+        // 2.8.1: keep the extra receipt facts in Notes when it is empty
+        var nb = $('#f_notes', body);
+        if (nb && !nb.value) { var extra = [r.renewal ? 'Renewal' : '', r.firstValueDate ? 'first deposit ' + isoDay(r.firstValueDate) : '', r.cif ? 'CIF ' + r.cif : '', r.payoutAccount ? 'proceeds to a/c ' + r.payoutAccount : ''].filter(Boolean).join(' · '); if (extra) setV('f_notes', extra); }
+        out.innerHTML = got.length ? '✅ Found: ' + esc(got.join(' · ')) + '. <b>Please check the fields before saving.</b>' :
+          '⚠️ Could not read FD details from this file. The file will still be saved with the FD; fill the fields by hand.';
+        out.innerHTML += '<details class="mt"><summary>Text read from the file</summary><div class="pre small">' + esc(text.slice(0, 3000)) + '</div></details>';
+        // 2.8.2: the holder name on the receipt picks the person (fuzzy, OCR slips tolerated); unsure -> ask
+        if (r.holder) { setV('f_holder', r.holder); if (st.matchHolder) st.matchHolder(r.holder, true); }
         drawDocs();
       }).catch(function (e) { out.textContent = '⚠️ ' + e.message + ' · the file will still be saved with the FD.'; drawDocs(); });
     }
@@ -4564,11 +6112,12 @@
       var pend = st.files.map(function (f) { return '<div class="doc"><div class="doc-ic">' + (/pdf/i.test(f.type) ? '📄' : '🖼️') + '</div><div class="grow"><div class="li-title">' + esc(f.name || 'scan') + '</div><div class="li-sub">will be saved with this FD</div></div></div>'; }).join('');
       if (!window.Vault) { box.innerHTML = pend; return; }
       Vault.listDocs().then(function (l) {
-        var mine = l.filter(function (d) { return d.holdingId === h.id; });
-        box.innerHTML = mine.map(function (d) { return '<div class="doc"><div class="doc-ic">' + (/pdf/i.test(d.type) ? '📄' : '🖼️') + '</div><div class="grow"><div class="li-title">' + esc(d.name) + '</div><div class="li-sub">saved · ' + fmtLocal(new Date(d.added)) + '</div></div><button type="button" class="btn sm ghost" data-fdv="' + esc(d.id) + '">View</button></div>'; }).join('') + pend;
+        var mine = l.filter(function (d) { return d.holdingId === h.id || (d.linkedHoldingIds || []).indexOf(h.id) >= 0; });
+        box.innerHTML = mine.map(function (d) { return '<div class="doc"><div class="doc-ic">' + (/pdf/i.test(d.type) ? '📄' : '🖼️') + '</div><div class="grow"><div class="li-title">' + esc(d.name) + '</div><div class="li-sub">' + (d.kind === 'renewal' ? 'renewal copy · ' : '') + 'saved · ' + fmtLocal(new Date(d.added)) + '</div></div><button type="button" class="btn sm ghost" data-fdv="' + esc(d.id) + '">View</button></div>'; }).join('') + pend;
         $$('[data-fdv]', box).forEach(function (b) { b.onclick = function () { viewDoc(b.getAttribute('data-fdv')); }; });
       }).catch(function () { box.innerHTML = pend; });
     }
+    st.handle = handle;
     $('#fd_pick', body).onclick = function () { $('#fd_file', body).click(); };
     $('#fd_camb', body).onclick = function () { $('#fd_cam', body).click(); };
     ['fd_file', 'fd_cam'].forEach(function (id) { $('#' + id, body).onchange = function (e) { handle((e.target.files || [])[0]); e.target.value = ''; }; });
@@ -4583,18 +6132,93 @@
     var ci = $('#fd_ics', body); if (ci) ci.onclick = function () { exportFdIcs([h]); };
     drawDocs();
   }
+  // ---------------- 2.8.2: FD holder (person) + folder ----------------
+  function fdFolderFor(pid) {
+    var fs = personFolders(pid);
+    return fs.filter(function (m) { return m.kind === 'fd' && !m.notTrading; })[0] || fs.filter(function (m) { return /\b(fd|fds|fixed|bank|banks)\b/i.test(m.name) || /^bank\s*\/\s*fd$/i.test(m.broker || ''); })[0] || null;
+  }
+  function ensureFdFolder(pid) {
+    var f = fdFolderFor(pid); if (f) return f.id;
+    var p = person(pid), used = {}; S.members.forEach(function (o) { used[o.color] = 1; });
+    var m = { id: C.uid(), name: p.name + ' · FD', relation: p.relation || '', color: Charts.PALETTE.filter(function (c) { return !used[c]; })[0] || '#95a5a6', personId: p.id, kind: 'fd', broker: 'Bank/FD', fromName: p.name };
+    S.members.push(m); return m.id;
+  }
+  function addPersonAlias(pid, name) {
+    var p = person(pid); if (!p || !name) return;
+    var k = C.personKey(name); if (!k || C.personKey(p.name) === k) return;
+    p.aliases = p.aliases || []; if (!p.aliases.some(function (a) { return C.personKey(a) === k; })) p.aliases.push(titleCase(name));
+  }
+  function personOptions(sel) {
+    return (S.persons || []).map(function (p) { return '<option value="' + esc(p.id) + '"' + (p.id === sel ? ' selected' : '') + '>' + esc(p.name) + (p.entity && p.entity !== 'Individual' ? ' (' + esc(p.entity) + ')' : '') + '</option>'; }).join('') + '<option value="__new">+ New person…</option>';
+  }
+  function fdFolderOptions(pid, sel, keep) {
+    var fs = personFolders(pid), ff = fdFolderFor(pid);
+    if (!keep || !fs.some(function (m) { return m.id === sel; })) sel = ff ? ff.id : '__newfd';
+    var p = person(pid);
+    return fs.map(function (m) { return '<option value="' + esc(m.id) + '"' + (m.id === sel ? ' selected' : '') + '>' + esc(m.name) + (m === ff ? ' (FDs)' : '') + '</option>'; }).join('') +
+      (ff ? '' : '<option value="__newfd"' + (sel === '__newfd' ? ' selected' : '') + '>New folder “' + esc(p ? p.name : '') + ' · FD”</option>');
+  }
+  function fdHolderHtml(h, isNew) {
+    var m = member(h.memberId), pid = (m && m.personId) || ((S.persons || [])[0] || {}).id;
+    return '<div class="grid2">' + fld('Holder (person)', '<select id="f_person">' + personOptions(pid) + '</select>') + fld('Folder', '<select id="f_member">' + fdFolderOptions(pid, h.memberId, !isNew || !!h.renewedFrom) + '</select>') + '</div>' +
+      fld('Name on receipt', inp('f_holder', h.holderName || '', 'text', 'autocapitalize="characters" autocomplete="off" placeholder="as printed on the FD (optional)"')) + '<div id="f_hmatch"></div>';
+  }
+  function bindFdHolder(body, h, st) {
+    var ps = $('#f_person', body), fs = $('#f_member', body), hn = $('#f_holder', body), box = $('#f_hmatch', body), last = ps.value;
+    function setPerson(pid, keep) {
+      ps.innerHTML = personOptions(pid); ps.value = pid; last = pid;
+      fs.innerHTML = fdFolderOptions(pid, fs.value, keep);
+    }
+    function newPerson(name) {
+      personForm(null, function (p) { setPerson(p.id); box.innerHTML = '<div class="hint">✅ New person <b>' + esc(p.name) + '</b>: the FD goes in their FD folder.</div>'; }, name ? titleCase(name) : '');
+    }
+    ps.onchange = function () {
+      if (ps.value === '__new') { ps.value = last; newPerson(hn.value.trim()); return; }
+      setPerson(ps.value); st.aliasFor = ''; box.innerHTML = '';
+    };
+    // name on the receipt -> person. Confident: switch (unless this is a renewal of an FD already filed). Unsure: ask.
+    st.matchHolder = function (name, fromScan) {
+      name = String(name || '').trim(); if (!name) { box.innerHTML = ''; return; }
+      var res = FdGroup.matchPerson(name, S.persons || []), cur = person(ps.value);
+      if (res.confident) {
+        var exact = C.personKey(res.person.name) === C.personKey(name);
+        if (!cur || cur.id !== res.person.id) {
+          if (h.renewedFrom && cur) { box.innerHTML = '<div class="card soft hint mt">⚠️ Name on the advice looks like <b>' + esc(res.person.name) + '</b>, the earlier FD is filed under <b>' + esc(cur.name) + '</b>. <button type="button" class="btn sm" id="hm_sw">Use ' + esc(res.person.name) + '</button></div>'; $('#hm_sw', box).onclick = function () { setPerson(res.person.id); box.innerHTML = ''; }; return; }
+          setPerson(res.person.id);
+        }
+        box.innerHTML = '<div class="hint">✅ Holder: <b>' + esc(res.person.name) + '</b>' + (exact ? '' : ' (read as “' + esc(name) + '”)') + '</div>';
+        return;
+      }
+      var cands = res.candidates.filter(function (c) { return c.score >= 0.5; }).slice(0, 3);
+      box.innerHTML = '<div class="card soft mt fd-hask"><b>Who is “' + esc(name) + '”?</b><div class="hint">No sure match among your persons. Pick the holder or add a new person.</div><div class="row wrap gap mt">' +
+        cands.map(function (c) { return '<button type="button" class="btn sm ghost" data-hpick="' + esc(c.person.id) + '">' + esc(c.person.name) + '</button>'; }).join('') +
+        '<button type="button" class="btn sm" id="hm_new">+ New person “' + esc(titleCase(name)) + '”</button>' + (cur ? '<button type="button" class="btn sm ghost" id="hm_keep">Keep ' + esc(cur.name) + '</button>' : '') + '</div></div>';
+      $$('[data-hpick]', box).forEach(function (b) { b.onclick = function () { var pid = b.getAttribute('data-hpick'); setPerson(pid); st.aliasFor = pid; box.innerHTML = '<div class="hint">✅ Holder: <b>' + esc(person(pid).name) + '</b> · “' + esc(name) + '” will be remembered for this person.</div>'; }; });
+      $('#hm_new', box).onclick = function () { newPerson(name); };
+      var kp = $('#hm_keep', box); if (kp) kp.onclick = function () { st.aliasFor = ''; box.innerHTML = ''; };
+      if (fromScan) toast('Check the FD holder');
+    };
+    hn.addEventListener('change', function () { st.matchHolder(hn.value, false); });
+  }
   function fmtLocal(d) { return d ? d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : '—'; }
   function saveFdDocs(h, files) {
     if (!files || !files.length || !window.Vault) return Promise.resolve();
     var m = member(h.memberId), pid = m && m.personId;
     Vault.persist();
-    var base = ('FD ' + (h.bank || '') + ' ' + (h.fdNo || '') + ' ' + (h.startDate || '')).replace(/\s+/g, ' ').trim();
+    var ren = !!h.renewedFrom, ids = [];
+    var base = ((ren ? 'FD renewal ' : 'FD ') + (h.bank || '') + ' ' + (h.fdNo || '') + ' ' + (h.startDate || '')).replace(/\s+/g, ' ').trim();
     return files.reduce(function (ch, f, i) {
       return ch.then(function () {
-        var ext = (/pdf/i.test(f.type) ? '.pdf' : ((f.name || '').match(/\.\w+$/) || ['.jpg'])[0]);
-        return Vault.putDoc({ id: 'd_' + C.uid(), personId: pid || '', holdingId: h.id, folder: 'FD receipts', name: base + (files.length > 1 ? ' (' + (i + 1) + ')' : '') + ext, type: f.type || 'application/octet-stream', size: f.size, added: Date.now(), blob: f });
+        var ext = (/pdf/i.test(f.type) ? '.pdf' : ((f.name || '').match(/\.\w+$/) || ['.jpg'])[0]), id = 'd_' + C.uid();
+        var doc = { id: id, personId: pid || '', holdingId: h.id, folder: 'FD receipts', name: base + (files.length > 1 ? ' (' + (i + 1) + ')' : '') + ext, type: f.type || 'application/octet-stream', size: f.size, added: Date.now(), blob: f };
+        if (ren) { doc.kind = 'renewal'; doc.linkedHoldingIds = [h.renewedFrom, h.id]; }
+        return Vault.putDoc(doc).then(function () { ids.push(id); });
       });
-    }, Promise.resolve()).then(function () { toast('FD receipt saved in Documents › FD receipts'); }).catch(function (e) { toast('Could not save receipt: ' + e.message); });
+    }, Promise.resolve()).then(function () {
+      if (ren) { linkRenewalDocs(h.id, ids); toast('Renewal copy saved with the old and the new FD (Documents › FD receipts)'); }
+      else toast('FD receipt saved in Documents › FD receipts');
+      return ids;
+    }).catch(function (e) { toast('Could not save receipt: ' + e.message); });
   }
 
   // ---------------- FD maturity reminders ----------------
@@ -4606,12 +6230,51 @@
     return allFdRows().filter(function (r) { var f = r.m.fd; return (!f.matured && f.daysLeft <= maxD) || (f.matured && now - f.maturityDate < 10 * DAYMS); })
       .sort(function (a, b) { return a.m.fd.maturityDate - b.m.fd.maturityDate; });
   }
+  function dpPendingFolders() {
+    var hasStocks = {};
+    S.holdings.forEach(function (h) { if (h.type === 'stock') hasStocks[h.memberId] = true; });
+    return S.members.filter(function (m) { return needsDemat(m) && !m.dpId && (hasStocks[m.id] || m.kind === 'demat'); });
+  }
+  function dpReminderRowsHtml(folders) {
+    return folders.map(function (m) {
+      var p = person(m.personId);
+      return '<div class="list-item"><div class="avatar">🆔</div><div class="grow"><div class="li-title">' + esc(folderLabel(m, p)) + '</div><div class="li-sub">' + esc(p ? p.name : 'Unassigned') + (m.broker ? ' · ' + esc(brokerShort(m.broker)) : '') + ' · DP ID not added</div></div><button type="button" class="btn sm ghost" data-dpremind-edit="' + esc(m.id) + '">Add DP ID</button></div>';
+    }).join('');
+  }
+  function bindDpReminderActions(root) {
+    $$('[data-dpremind-edit]', root).forEach(function (b) { b.onclick = function () { editSubFolder(b.getAttribute('data-dpremind-edit')); }; });
+  }
   function reminderCardHtml() {
-    var due = dueFds(); if (!due.length) return '';
-    return '<div class="card span2 rem-card"><h3>⏰ FD maturity reminders <span class="muted small">next ' + Math.max.apply(null, remCfg().days) + ' days</span></h3>' + due.map(function (r) {
+    var due = dueFds(), pending = dpPendingFolders(); if (!due.length && !pending.length) return '';
+    var x = '<div class="card span2 rem-card reminder-glass"><h3>⏰ Reminders</h3>';
+    if (due.length) x += '<div class="section-title">FD maturity · next ' + Math.max.apply(null, remCfg().days.concat([0])) + ' days</div>' + due.map(function (r) {
       var f = r.m.fd, p = person((member(r.memberId) || {}).personId);
       return '<div class="list-item" data-id="' + esc(r.id) + '"><div class="rem-d ' + (f.matured ? 'past' : (f.daysLeft <= 7 ? 'soon' : '')) + '"><b>' + (f.matured ? '✓' : f.daysLeft) + '</b><span>' + (f.matured ? 'matured' : (f.daysLeft === 1 ? 'day' : 'days')) + '</span></div><div class="grow"><div class="li-title">' + esc(r.name) + (r.h.fdNo ? ' · ' + esc(r.h.fdNo) : '') + '</div><div class="li-sub">' + esc(p ? p.name : r.member) + ' · ' + C.fmtDate(f.maturityDate) + '</div></div><div class="li-right"><b>' + C.fmtINR(r.h.maturityAmount || f.maturity, 0) + '</b><span class="muted">' + (+r.h.rate || 0) + '%</span></div></div>';
-    }).join('') + '<button type="button" class="btn ghost sm" data-act="remset">Reminder settings ›</button></div>';
+    }).join('');
+    if (pending.length) x += '<div class="section-title">DP ID pending · ' + pending.length + '</div>' + dpReminderRowsHtml(pending);
+    x += '<div class="row gap wrap mt"><button type="button" class="btn ghost sm" data-act="openreminders">All reminders ›</button>' + (due.length ? '<button type="button" class="btn ghost sm" data-act="remset">FD reminder settings ›</button>' : '') + '</div></div>';
+    return x;
+  }
+  function renderReminders(el) {
+    var due = dueFds(), pending = dpPendingFolders();
+    var dueIds = {}; due.forEach(function (r) { dueIds[r.id] = true; });
+    var upcoming = allFdRows().filter(function (r) { return !r.m.fd.matured && !dueIds[r.id]; }).sort(function (a, b) { return a.m.fd.maturityDate - b.m.fd.maturityDate; }).slice(0, 20);
+    var x = '<div class="card reminder-glass"><div class="row between"><div><h2 style="margin:0">⏰ Reminders</h2><div class="hint">FD maturities and demat details that still need attention.</div></div><button type="button" class="btn sm ghost" data-rem-settings>FD settings</button></div></div>';
+    x += '<details class="card rem-group reminder-glass" open><summary><span>FD maturity</span><b>' + due.length + ' due</b></summary>';
+    if (due.length) x += due.map(function (r) {
+      var f = r.m.fd, p = person((member(r.memberId) || {}).personId);
+      return '<div class="list-item" data-id="' + esc(r.id) + '"><div class="rem-d ' + (f.matured ? 'past' : (f.daysLeft <= 7 ? 'soon' : '')) + '"><b>' + (f.matured ? '✓' : f.daysLeft) + '</b><span>' + (f.matured ? 'matured' : (f.daysLeft === 1 ? 'day' : 'days')) + '</span></div><div class="grow"><div class="li-title">' + esc(r.name) + (r.h.fdNo ? ' · ' + esc(r.h.fdNo) : '') + '</div><div class="li-sub">' + esc(p ? p.name : r.member) + ' · ' + C.fmtDate(f.maturityDate) + '</div></div><div class="li-right"><b>' + C.fmtINR(r.h.maturityAmount || f.maturity, 0) + '</b></div></div>';
+    }).join('');
+    else x += '<p class="muted small">No FD maturities currently due.</p>';
+    x += '<div class="section-title">Upcoming maturities</div>' + (upcoming.length ? upcoming.map(function (r) {
+      return '<div class="list-item" data-id="' + esc(r.id) + '"><div class="grow"><div class="li-title">' + esc(r.name) + '</div><div class="li-sub">' + esc(r.member) + ' · ' + C.fmtDate(r.m.fd.maturityDate) + '</div></div><div class="li-right"><b>' + r.m.fd.daysLeft + ' days</b></div></div>';
+    }).join('') : '<div class="muted small">No upcoming FD maturities with reminders enabled.</div>') + '</details>';
+    x += '<details class="card rem-group reminder-glass" open><summary><span>DP ID pending</span><b>' + pending.length + '</b></summary>' +
+      (pending.length ? dpReminderRowsHtml(pending) : '<p class="muted small">No demat accounts are missing a DP ID.</p>') + '</details>';
+    el.innerHTML = x;
+    $$('[data-rem-settings]', el).forEach(function (b) { b.onclick = openReminderSettings; });
+    $$('[data-id]', el).forEach(function (b) { b.onclick = function () { openHolding(b.getAttribute('data-id')); }; });
+    bindDpReminderActions(el);
   }
   function notifyDueFds() {
     var cfg = remCfg(); if (!cfg.on || !cfg.notify || !('Notification' in window) || Notification.permission !== 'granted') return;
@@ -4633,10 +6296,10 @@
     var f = C.fdValue(h); if (!f.maturityDate) return '';
     var d = f.maturityDate, d2 = new Date(+d + DAYMS), m = member(h.memberId);
     return 'https://calendar.google.com/calendar/render?action=TEMPLATE&text=' + encodeURIComponent('FD maturity: ' + (h.bank || 'FD') + (h.fdNo ? ' ' + h.fdNo : '')) +
-      '&dates=' + compactDay(d) + '/' + compactDay(d2) + '&details=' + encodeURIComponent((m ? m.name + '\n' : '') + 'Principal ' + C.fmtINR(+h.principal || 0, 0) + ' @ ' + (+h.rate || 0) + '%\nMaturity value ' + C.fmtINR(h.maturityAmount || f.maturity, 0) + '\n(Dugar Portfolio)');
+      '&dates=' + compactDay(d) + '/' + compactDay(d2) + '&details=' + encodeURIComponent((m ? m.name + '\n' : '') + 'Principal ' + C.fmtINR(+h.principal || 0, 0) + ' @ ' + (+h.rate || 0) + '%\nMaturity value ' + C.fmtINR(h.maturityAmount || f.maturity, 0) + '\n(' + APP_NAME + ')');
   }
   function exportFdIcs(list) {
-    var cfg = remCfg(), lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Dugar Portfolio//FD reminders//EN', 'CALSCALE:GREGORIAN'], n = 0;
+    var cfg = remCfg(), lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Dugar MarketView//FD reminders//EN', 'CALSCALE:GREGORIAN'], n = 0;
     var esc2 = function (t) { return String(t).replace(/[\\;,]/g, function (c) { return '\\' + c; }).replace(/\n/g, '\\n'); };
     list.forEach(function (h) {
       var f = C.fdValue(h); if (!f.maturityDate) return; n++;
@@ -4889,15 +6552,17 @@
       after.push(function () { var c = $('#anMix', el); if (c) Charts.donut(c, ci, { size: 130 }); });
     } else if (anSec === 'fd') {
       var fds = t.rows.filter(function (r) { return r.type === 'fd' && r.m.fd; });
-      var live = fds.filter(function (r) { return !r.m.fd.matured; }), P = live.reduce(function (s, r) { return s + (+r.h.principal || 0); }, 0);
+      // 2.14.5: a matured FD not yet marked redeemed / renewed is still held: it counts in every FD total here;
+      // only "maturing in 90 d" and the calendar export look at FDs that have not matured yet
+      var live = fds, upc = fds.filter(function (r) { return !r.m.fd.matured; }), nMat = fds.length - upc.length, P = live.reduce(function (s, r) { return s + (+r.h.principal || 0); }, 0);
       var wr = P ? live.reduce(function (s, r) { return s + (+r.h.principal || 0) * (+r.h.rate || 0); }, 0) / P : 0;
-      x += '<div class="kpis"><div class="kpi k1"><small>Active FDs</small><b>' + live.length + '</b><span>' + esc(scopeName()) + '</span></div><div class="kpi k2"><small>Principal</small><b>' + C.fmtShort(P) + '</b><span>value ' + C.fmtShort(live.reduce(function (s, r) { return s + r.value; }, 0)) + '</span></div><div class="kpi k3"><small>Avg rate</small><b>' + wr.toFixed(2) + '%</b><span>weighted</span></div><div class="kpi k4"><small>Maturing in 90 d</small><b>' + live.filter(function (r) { return r.m.fd.daysLeft <= 90; }).length + '</b><span>' + C.fmtShort(live.filter(function (r) { return r.m.fd.daysLeft <= 90; }).reduce(function (s, r) { return s + (r.h.maturityAmount || r.m.fd.maturity); }, 0)) + '</span></div></div>';
-      var byY = {}; live.forEach(function (r) { var y = r.m.fd.maturityDate.getFullYear(); byY[y] = (byY[y] || 0) + (r.h.maturityAmount || r.m.fd.maturity); });
+      x += '<div class="kpis"><div class="kpi k1"><small>FDs held</small><b>' + live.length + '</b><span>' + (nMat ? nMat + ' matured · not redeemed' : esc(scopeName())) + '</span></div><div class="kpi k2"><small>Principal</small><b>' + C.fmtShort(P) + '</b><span>value ' + C.fmtShort(live.reduce(function (s, r) { return s + r.value; }, 0)) + '</span></div><div class="kpi k3"><small>Avg rate</small><b>' + wr.toFixed(2) + '%</b><span>weighted</span></div><div class="kpi k4"><small>Maturing in 90 d</small><b>' + upc.filter(function (r) { return r.m.fd.daysLeft <= 90; }).length + '</b><span>' + C.fmtShort(upc.filter(function (r) { return r.m.fd.daysLeft <= 90; }).reduce(function (s, r) { return s + (r.h.maturityAmount || r.m.fd.maturity); }, 0)) + '</span></div></div>';
+      var byY = {}; live.forEach(function (r) { if (!r.m.fd.maturityDate) return; var y = r.m.fd.maturityDate.getFullYear(); byY[y] = (byY[y] || 0) + (r.h.maturityAmount || r.m.fd.maturity); });
       x += '<div class="card"><h3>Maturity ladder <span class="muted small">maturity value by year</span></h3>' + barsHtml(Object.keys(byY).sort().map(function (y) { return { label: y, value: byY[y], color: 'var(--accent)' }; })) + '</div>';
       var bank = {}; live.forEach(function (r) { var p = (member(r.memberId) || {}).personId || '', k = (r.h.bank || 'Unknown') + '|' + p; bank[k] = (bank[k] || 0) + r.value; });
       x += '<div class="card"><h3>Bank-wise exposure <span class="muted small">per person</span></h3>' + Object.keys(bank).sort(function (a, b) { return bank[b] - bank[a]; }).map(function (k) { var parts = k.split('|'), pp = person(parts[1]); var over = bank[k] > 500000; return '<div class="list-item"><div class="grow"><div class="li-title">' + esc(parts[0]) + (over ? ' <span class="badge warn">ABOVE ₹5 L</span>' : '') + '</div><div class="li-sub">' + esc(pp ? pp.name : '—') + '</div></div><div class="li-right"><b>' + C.fmtShort(bank[k]) + '</b></div></div>'; }).join('') + '<p class="hint">DICGC deposit insurance covers up to ₹5 lakh per depositor per bank (principal + interest). Amounts above that in one bank are flagged.</p></div>';
-      x += '<div class="card span2"><h3>All FDs by maturity</h3>' + live.sort(function (a, b) { return a.m.fd.maturityDate - b.m.fd.maturityDate; }).map(function (r) { return '<div class="list-item" data-id="' + esc(r.id) + '"><div class="grow"><div class="li-title">' + esc(r.name) + (r.h.fdNo ? ' · ' + esc(r.h.fdNo) : '') + '</div><div class="li-sub">' + esc(r.member) + ' · ' + (+r.h.rate || 0) + '% · ' + r.m.fd.daysLeft + ' days left</div></div><div class="li-right"><b>' + C.fmtINR(r.h.maturityAmount || r.m.fd.maturity, 0) + '</b><span class="muted">' + C.fmtDate(r.m.fd.maturityDate) + '</span></div></div>'; }).join('') + '<div class="row mt"><button class="btn ghost sm" data-act="remset">⏰ Reminder settings</button><button class="btn ghost sm" id="anIcs">📅 Export to calendar</button></div></div>';
-      after.push(function () { var b = $('#anIcs', el); if (b) b.onclick = function () { exportFdIcs(live.map(function (r) { return r.h; })); }; });
+      x += '<div class="card span2"><h3>All FDs by maturity</h3>' + live.sort(function (a, b) { return a.m.fd.maturityDate - b.m.fd.maturityDate; }).map(function (r) { return '<div class="list-item" data-id="' + esc(r.id) + '"><div class="grow"><div class="li-title">' + esc(r.name) + (r.h.fdNo ? ' · ' + esc(r.h.fdNo) : '') + '</div><div class="li-sub">' + esc(r.member) + ' · ' + (+r.h.rate || 0) + '% · ' + (r.m.fd.matured ? '<span class="badge warn fd-unred">MATURED</span> not redeemed' : r.m.fd.daysLeft + ' days left') + '</div></div><div class="li-right"><b>' + C.fmtINR(r.h.maturityAmount || r.m.fd.maturity, 0) + '</b><span class="muted">' + C.fmtDate(r.m.fd.maturityDate) + '</span></div></div>'; }).join('') + '<div class="row mt"><button class="btn ghost sm" data-act="remset">⏰ Reminder settings</button><button class="btn ghost sm" id="anIcs">📅 Export to calendar</button></div></div>';
+      after.push(function () { var b = $('#anIcs', el); if (b) b.onclick = function () { exportFdIcs(upc.map(function (r) { return r.h; })); }; });
     } else if (anSec === 'income') {
       var dv = divIncome(), ids = scopeIds();
       var div12 = dv ? dv.items.filter(function (i) { return !ids || ids.indexOf(i.memberId) >= 0; }).reduce(function (s, i) { return s + i.amount; }, 0) : NaN;
@@ -4959,8 +6624,8 @@
   function guessPerson(meta) {
     var ps = S.persons || [];
     if (meta.pan) { var a = ps.filter(function (p) { return p.profile && String(p.profile.pan || '').toUpperCase() === meta.pan; })[0]; if (a) return { p: a, why: 'PAN matches profile' }; }
-    var ids = [meta.clientId, meta.boid].filter(Boolean).map(String);
-    if (ids.length) { var m = S.members.filter(function (x) { return (x.clientId && ids.indexOf(String(x.clientId)) >= 0) || (x.boid && ids.indexOf(String(x.boid)) >= 0); })[0]; if (m && person(m.personId)) return { p: person(m.personId), m: m, why: 'client ID matches folder' }; }
+    var ids = [meta.clientId, meta.boid].filter(Boolean).map(idNorm);
+    if (ids.length) { var m = S.members.filter(function (x) { return (x.clientId && ids.indexOf(idNorm(x.clientId)) >= 0) || (x.boid && ids.indexOf(idNorm(x.boid)) >= 0); })[0]; if (m && person(m.personId)) return { p: person(m.personId), m: m, why: 'client ID matches folder' }; }
     if (meta.holder) {
       var ht = nameTokens(meta.holder), huf = /\bhuf\b/i.test(meta.holder), best = null, bs = 0;
       ps.forEach(function (p) {
@@ -4972,15 +6637,114 @@
     }
     return null;
   }
+  // ---- 2.14.2: account details from a statement on the Review import sheet ----
+  // acct = { pid, mid ('__new' = create), newPid, meta, rows, edits, createPerson, createFolder, personName, folderName, why }
+  function openAcct(res) {
+    var meta = res.meta || {};
+    if (res.pasted || res.drafts.some(function (d) { return d.memberName; })) return null;
+    var a = res.acct ? Object.assign({}, res.acct) : null;
+    if (!a) { var m0 = member(res.memberId || defaultFolderId()); a = { pid: m0 ? m0.personId : '', mid: m0 ? m0.id : '', newPid: m0 ? m0.personId : '' }; }
+    if (a.mid !== '__new' && !C.accountPlan(meta, '', null, null).filter(function (r) { return r.k !== 'broker'; }).length) return null;
+    a.meta = meta; a.edits = {}; a.createPerson = true; a.createFolder = true;
+    a.personName = titleCase(meta.holder || '') || 'New person'; a.folderName = '';
+    return a;
+  }
+  function acctPersonName(a) { var p = a.pid && a.pid !== '__new' ? person(a.pid) : null; return p ? p.name : (a.personName || 'New person'); }
+  function acctNewLabel(a, src) { var pn = acctPersonName(a); return pn + ' › ' + (a.folderName || (pn + ' · ' + (src || 'account'))); }
+  function acctRows(a, src) {
+    var p = a.pid && a.pid !== '__new' ? person(a.pid) : null, m = a.mid && a.mid !== '__new' ? member(a.mid) : null;
+    a.rows = C.accountPlan(a.meta, src, p, m);
+    a.rows.forEach(function (r) {
+      var e = a.edits[r.t + '.' + r.k]; if (!e) return;
+      if (e.value !== undefined) r.value = e.value;
+      if (e.on !== undefined && r.state !== 'same') r.on = e.on;
+    });
+    return a.rows;
+  }
+  function acctCardHtml(a, src) {
+    var x = '<div class="card soft acct-card" id="p_acct"><h3>🪪 Account details on statement</h3>';
+    x += '<div class="hint">' + (a.mid === '__new' ? (a.pid === '__new' ? 'No one with this name yet: the person (main folder) and a sub-folder for this account are created with these details.' : 'A new sub-folder for this account is created under ' + esc(acctPersonName(a)) + '.') : (a.why ? 'Matched: ' + esc(a.why) + '. ' : '') + 'Only empty fields are filled. A value that differs from what is saved is a suggestion: tick it to replace.') + ' Stays on this device.</div>';
+    if (a.mid === '__new') {
+      if (a.pid === '__new') x += '<label class="row check-row"><input type="checkbox" id="ac_cp"' + (a.createPerson ? ' checked' : '') + '> <span><b>Create person</b> (main folder)</span></label>' + fld('Person name', inp('ac_pname', a.personName, 'text', 'autocomplete="off"'));
+      x += '<label class="row check-row"><input type="checkbox" id="ac_cf"' + (a.createFolder ? ' checked' : '') + '> <span><b>Create sub-folder</b> for this account</span></label>' + fld('Sub-folder name', inp('ac_fname', a.folderName, 'text', 'autocomplete="off" placeholder="' + esc(acctPersonName(a) + ' · ' + (src || 'broker')) + '"'));
+    }
+    var m = a.mid && a.mid !== '__new' ? member(a.mid) : null;
+    [['person', 'Person profile · ' + acctPersonName(a)], ['folder', 'Sub-folder / account · ' + (m ? m.name : (a.folderName || 'new'))]].forEach(function (grp) {
+      var rs = a.rows.filter(function (r) { return r.t === grp[0]; }); if (!rs.length) return;
+      var same = rs.filter(function (r) { return r.state === 'same'; });
+      x += '<div class="section-title">' + esc(grp[1]) + '</div>';
+      rs.forEach(function (r) {
+        if (r.state === 'same') return;
+        var i = a.rows.indexOf(r), badge = r.state === 'new' ? '<span class="badge pos">Create</span>' : r.state === 'fill' ? '<span class="badge pos">Fill</span>' : '<span class="badge warn">Differs</span>';
+        x += '<div class="acct-row" data-ar="' + i + '"><label class="row check-row"><input type="checkbox" data-ao="' + i + '"' + (r.on ? ' checked' : '') + '> <span><b>' + esc(r.label) + '</b> ' + badge +
+          (r.state === 'diff' ? '<br><small class="muted">Saved now: ' + esc(r.mask ? maskVal(r.cur, r.mask) : r.cur) + '</small>' : '') + '</span></label>' +
+          '<div class="field">' + (r.multi ? '<textarea class="short" data-av="' + i + '" aria-label="' + esc(r.label) + '">' + esc(r.value) + '</textarea>' : '<input data-av="' + i + '" value="' + esc(r.value) + '" autocomplete="off" aria-label="' + esc(r.label) + '">') + '</div></div>';
+      });
+      if (same.length) x += '<div class="hint">✓ Already saved: ' + same.map(function (r) { return esc(r.label); }).join(', ') + '</div>';
+    });
+    return x + '</div>';
+  }
+  function acctRead(a, body) {
+    var cp = $('#ac_cp', body), cf = $('#ac_cf', body), pn = $('#ac_pname', body), fn = $('#ac_fname', body);
+    if (cp) a.createPerson = cp.checked; if (cf) a.createFolder = cf.checked;
+    if (pn) a.personName = pn.value.trim(); if (fn) a.folderName = fn.value.trim();
+    $$('[data-ao]', body).forEach(function (c) { var r = a.rows[+c.getAttribute('data-ao')]; if (r) { r.on = c.checked; (a.edits[r.t + '.' + r.k] = a.edits[r.t + '.' + r.k] || {}).on = c.checked; } });
+    $$('[data-av]', body).forEach(function (c) { var r = a.rows[+c.getAttribute('data-av')]; if (r && c.value.trim() !== String(r.value)) { r.value = c.value.trim(); (a.edits[r.t + '.' + r.k] = a.edits[r.t + '.' + r.k] || {}).value = r.value; } });
+  }
+  function acctBind(a, body) {
+    function opt() { var o = $('#p_member option[value="__stmt"]', body); if (o) o.textContent = '＋ New: ' + acctNewLabel(a, ($('#p_source', body) || {}).value || '') + ' (from statement)'; }
+    if ($('#ac_pname', body)) $('#ac_pname', body).oninput = function () { a.personName = this.value.trim(); opt(); };
+    if ($('#ac_fname', body)) $('#ac_fname', body).oninput = function () { a.folderName = this.value.trim(); opt(); };
+    if ($('#ac_cp', body)) $('#ac_cp', body).onchange = function () { a.createPerson = this.checked; };
+    if ($('#ac_cf', body)) $('#ac_cf', body).onchange = function () { a.createFolder = this.checked; };
+    $$('[data-ao]', body).forEach(function (c) { c.onchange = function () { var r = a.rows[+c.getAttribute('data-ao')]; r.on = c.checked; (a.edits[r.t + '.' + r.k] = a.edits[r.t + '.' + r.k] || {}).on = c.checked; }; });
+    $$('[data-av]', body).forEach(function (c) {
+      c.oninput = function () {
+        var r = a.rows[+c.getAttribute('data-av')], e = (a.edits[r.t + '.' + r.k] = a.edits[r.t + '.' + r.k] || {});
+        r.value = e.value = c.value.trim();
+        var ck = $('[data-ao="' + c.getAttribute('data-av') + '"]', body); if (ck && !ck.checked && r.value) { ck.checked = true; r.on = e.on = true; }
+      };
+    });
+  }
+  // creates the ticked person / sub-folder, then writes the ticked fields (never an unticked or already-filled one)
+  function acctCommit(a, sel, source) {
+    var out = { mid: sel, created: 0, filled: 0, note: '' };
+    if (sel === '__stmt') {
+      if (!a.createFolder) return { error: 'Tick “Create sub-folder” or choose an existing sub-folder' };
+      var p = a.pid && a.pid !== '__new' ? person(a.pid) : null;
+      if (!p) {
+        if (!a.createPerson) return { error: 'Tick “Create person” or choose an existing sub-folder' };
+        var nm = (a.personName || '').trim() || 'New person';
+        p = { id: 'p_' + C.uid(), name: nm, entity: C.entityGuess(nm), relation: '', color: Charts.PALETTE[(S.persons || []).length % Charts.PALETTE.length], profile: {} };
+        S.persons.push(p); out.created++;
+      }
+      var m = { id: C.uid(), name: (a.folderName || '').trim() || p.name + ' · ' + source, relation: p.relation || '', color: Charts.PALETTE[S.members.length % Charts.PALETTE.length], personId: p.id, kind: C.brokerKind(source) || C.folderKindGuess(source), broker: source, fromName: p.name };
+      S.members.push(m); delete p.suggested; out.created++;
+      a.pid = a.newPid = p.id; a.mid = m.id; out.mid = m.id;
+      acctRows(a, source);
+    }
+    var mm = member(out.mid), pp = mm && person(mm.personId);
+    if (mm && pp) {
+      if (a.mid !== mm.id) { a.mid = mm.id; a.pid = pp.id; acctRows(a, source); }
+      out.filled = C.applyAccountPlan(a.rows, pp, mm);
+      if (out.filled) delete pp.suggested;
+    }
+    a.edits = {};
+    out.note = (out.created ? 'Created ' + (out.created > 1 ? acctPersonName(a) + ' and sub-folder' : 'sub-folder') + ' · ' : '') + out.filled + ' account detail' + (out.filled === 1 ? '' : 's') + ' saved';
+    return out;
+  }
   function whoWhereStep(res, cb) {
-    var meta = res.meta || {}, g = guessPerson(meta), src = res.detected || '';
-    var pid = g ? g.p.id : '', mid = '';
+    var meta = res.meta || {}, src = res.detected || '', mt = C.matchAccount(S, meta, src), g = guessPerson(meta);
+    // 2.14.2: only a BO ID / trading code / PAN / exact-name match is preselected; a partly similar name is just a hint
+    var near = g && (!mt.person || g.p.id !== mt.person.id) ? g : null;
+    g = mt.person ? { p: mt.person, m: mt.folder, why: { boid: 'BO ID matches', ucc: 'trading code matches', pan: 'PAN matches profile', name: 'same name' }[mt.by] || 'name on statement' } : null;
+    var pid = g ? g.p.id : (meta.holder ? '__new' : (near ? near.p.id : '')), mid = '';
     function foldersOf(p) { return S.members.filter(function (m) { return m.personId === p; }); }
     function pickFolder() {
       var fs = foldersOf(pid); if (!fs.length) return '__new';
       if (g && g.m && g.m.personId === pid) return g.m.id;
-      var ids = [meta.clientId, meta.boid].filter(Boolean).map(String);
-      var byId = fs.filter(function (m) { return ids.indexOf(String(m.clientId || '')) >= 0 || ids.indexOf(String(m.boid || '')) >= 0; })[0]; if (byId) return byId.id;
+      var ids = [meta.clientId, meta.boid].filter(Boolean).map(idNorm);
+      var byId = fs.filter(function (m) { return (m.clientId && ids.indexOf(idNorm(m.clientId)) >= 0) || (m.boid && ids.indexOf(idNorm(m.boid)) >= 0); })[0]; if (byId) return byId.id;
       var bySrc = src && fs.filter(function (m) { return (m.broker || '').toLowerCase() === src.toLowerCase() || (m.name || '').toLowerCase().indexOf(src.split(' ')[0].toLowerCase()) >= 0; })[0];
       return bySrc ? bySrc.id : '__new';
     }
@@ -4991,9 +6755,10 @@
           kv('Name on statement', meta.holder ? esc(meta.holder) : '<span class="muted">not found</span>') +
           kv('Broker / source', src ? esc(src) + ' <span class="badge pos">detected</span>' : '<span class="muted">not detected</span>') +
           (meta.pan ? kv('PAN', esc(meta.pan.slice(0, 2) + '••••' + meta.pan.slice(-1))) : '') +
-          (meta.clientId || meta.boid ? kv('Client / BO ID', esc([meta.clientId, meta.boid].filter(Boolean).join(' · '))) : '') +
+          (meta.clientId ? kv('Trading / client code', esc(meta.clientId)) : '') +
+          (meta.dpId ? kv('Demat (DP ID · Client ID)', esc((meta.depository || '') + ' ' + meta.dpId + ' · ' + maskVal(meta.dpClientId)) + (meta.demats && meta.demats.length > 1 ? ' <small class="muted">+' + (meta.demats.length - 1) + ' more in this CAS</small>' : '')) : (meta.boid ? kv('BO ID', esc(meta.boid)) : '')) +
           (meta.asOn ? kv('Holdings as on', esc(meta.asOn)) : '') + kv('Rows found', String(res.drafts.length)) + '</div>' +
-          (g ? '<div class="hint mt">Suggested <b>' + esc(g.p.name) + '</b> (' + esc(g.why) + '). Change it if wrong.</div>' : '<div class="hint mt">Choose whose holdings these are.</div>') + '</div>';
+          (g ? '<div class="hint mt">Suggested <b>' + esc(g.p.name) + '</b> (' + esc(g.why) + '). Change it if wrong.</div>' : (meta.holder ? '<div class="hint mt">No one named <b>' + esc(titleCase(meta.holder)) + '</b> yet: a new person and sub-folder will be created with the account details from the statement (you check them on the next screen).' + (near ? ' Similar name: ' + esc(near.p.name) + '.' : '') + '</div>' : '<div class="hint mt">Choose whose holdings these are.</div>')) + '</div>';
         x += '<div class="section-title">1 · Whose holdings</div><div class="opts-list" id="ww_p">' + (S.persons || []).map(function (p) { return '<button type="button" class="opt-card' + (pid === p.id ? ' on' : '') + '" data-p="' + esc(p.id) + '"><b>' + esc(p.name) + (p.entity === 'HUF' ? ' <span class="badge">HUF</span>' : '') + '</b><small>' + foldersOf(p.id).map(function (m) { return esc(m.broker || m.name); }).join(' · ') + '</small></button>'; }).join('') +
           '<button type="button" class="opt-card' + (pid === '__new' ? ' on' : '') + '" data-p="__new"><b>+ New person' + (meta.holder ? ': ' + esc(titleCase(meta.holder)) : '') + '</b></button></div>';
         if (pid) {
@@ -5009,27 +6774,11 @@
         $('#ww_go', body).onclick = function () {
           src = ($('#ww_src', body) || {}).value ? $('#ww_src', body).value.trim() : src;
           if (!src) return toast('Enter the broker / source (e.g. Upstox)');
-          var p = person(pid);
-          if (pid === '__new') {
-            var nm = titleCase(meta.holder || '') || 'New person';
-            p = { id: 'p_' + C.uid(), name: nm, entity: C.entityGuess(nm), relation: '', color: Charts.PALETTE[(S.persons || []).length % Charts.PALETTE.length], profile: {} };
-            S.persons.push(p);
-          }
-          var m = member(mid);
-          if (!m) {
-            m = { id: C.uid(), name: p.name + ' · ' + src, relation: p.relation || '', color: Charts.PALETTE[S.members.length % Charts.PALETTE.length], personId: p.id, kind: C.brokerKind(src) || C.folderKindGuess(src), broker: src };
-            S.members.push(m);
-          }
-          if (!m.broker) m.broker = src;
-          if (meta.clientId && !m.clientId) m.clientId = meta.clientId;
-          if (meta.boid && !m.boid) m.boid = meta.boid;
-          delete p.suggested; p.profile = p.profile || {};
-          var notes = [];
-          if (meta.pan && !p.profile.pan) { p.profile.pan = meta.pan; notes.push('PAN saved to profile'); }
-          else if (meta.pan && p.profile.pan && p.profile.pan.toUpperCase() !== meta.pan) notes.push('⚠️ PAN on statement differs from ' + p.name + '’s profile');
-          if (meta.holder && !p.profile.fullName) p.profile.fullName = titleCase(meta.holder);
-          save(); closeTop(); if (notes.length) toast(notes.join(' · '));
-          cb(m.id, src);
+          // 2.14.2: the person / sub-folder is created and its details filled from the Review import sheet (Create / Fill ticks)
+          if (pid !== '__new' && !person(pid)) return toast('Choose whose holdings these are');
+          var m = member(mid); if (m && m.personId !== pid) m = null;
+          closeTop();
+          cb({ pid: pid, mid: m ? m.id : '__new', newPid: pid, src: src, why: g && pid === g.p.id ? g.why : '' });
         };
       }
       draw();
@@ -5037,7 +6786,7 @@
   }
 
   // ---------------- brokers & banks ----------------
-  function applyCustomBrokers() { C.setCustomBrokers(S.customBrokers || []); }
+  function applyCustomBrokers() { C.setCustomBrokers(S.customBrokers || []); C.setExtraHolidays(S.settings && S.settings.extraHolidays); }
   var BK_KINDS = [['demat', 'Demat / broker'], ['mf', 'Mutual funds'], ['fd', 'Bank / FDs'], ['other', 'Other']];
   function openBrokers() {
     openSheet('Brokers, banks & accounts', function (body) {
@@ -5086,8 +6835,8 @@
   var dashAlloc = 'sector';
   // 2.6: per-card asset-class chips (unset = follow the menu's Asset type filter)
   function cardCls(k) { var cc = S.settings.cardCls || {}; return cc[k] !== undefined && cc[k] !== null ? cc[k] : (clsApplies() ? clsFilter : ''); }
-  function cardSummary(k, tDefault) { var c = cardCls(k), g = clsApplies() ? clsFilter : ''; return c === g ? tDefault : C.summarize(S, ctx(), scopeOpts(c)); }
-  function clsChipsHtml(k) { var cur = cardCls(k); return '<div class="chips cls-chips" data-ccard="' + k + '">' + VIEW_CLS.map(function (c) { return '<button type="button" class="chip sm' + (cur === c[0] ? ' on' : '') + '" data-ccls="' + c[0] + '">' + (c[0] ? c[1] : '🧩 All') + '</button>'; }).join('') + '</div>'; }
+  function cardSummary(k, tDefault) { var c = cardCls(k), g = clsApplies() ? clsFilter : ''; return c === g ? tDefault : summarizeForRender(scopeOpts(c)); }
+  function clsChipsHtml(k) { var cur = cardCls(k); return '<div class="chips cls-chips" data-ccard="' + k + '">' + viewClsList().map(function (c) { return '<button type="button" class="chip sm' + (cur === c[0] ? ' on' : '') + '" data-ccls="' + c[0] + '">' + (c[0] ? c[1] : '🧩 All') + '</button>'; }).join('') + '</div>'; }
   function clsTitle(k) { var c = cardCls(k); return c ? ' · ' + esc(viewClsLabel(c)) : ''; }
   function topHoldingItems(tt, aggPre) {
     var out = [], agg = aggPre || A.aggregateStocks(tt.rows, CACHE.quotes, CACHE.stats);
@@ -5118,7 +6867,7 @@
     } else if (dashAlloc === 'broker') {
       t.rows.forEach(function (r) { var m = member(r.memberId); add(m ? (m.broker || kindLabel(m.kind)) : 'Unassigned', r.value); });
     } else if (dashAlloc === 'equity') {
-      t.rows.forEach(function (r) { add(r.type === 'stock' ? 'Stocks' : r.type === 'mf' ? 'Mutual funds' : r.type === 'fd' ? 'Fixed deposits' : 'Other', r.value); });
+      t.rows.forEach(function (r) { add(r.type === 'stock' ? 'Stocks' : r.type === 'mf' ? 'Mutual funds' : r.type === 'fd' ? 'Fixed deposits' : r.cls === 'sgb' ? 'SGBs' : r.cls === 'bond' ? 'Bonds' : 'Other', r.value); });
     } else if (dashAlloc === 'mcap') {
       agg.forEach(function (a) { add(C.CAP_LABEL[capOfH({ symbol: a.symbol, isin: a.isin, name: a.name })], a.value); });
       var cm = {}; C.CAP_ORDER.forEach(function (k) { cm[C.CAP_LABEL[k]] = C.CAP_COLOR[k]; });
@@ -5242,34 +6991,34 @@
   }
   // v2.7.8: split of net worth by asset class (stocks / mutual funds / FDs / other: PPF, EPF, NPS, gold, bonds...)
   function classSplit(t) {
-    var o = { stock: 0, mf: 0, fd: 0, other: 0 };
-    (t.rows || []).forEach(function (r) { var k = r.type === 'stock' || r.type === 'mf' || r.type === 'fd' ? r.type : 'other'; o[k] += r.value || 0; });
+    var o = { stock: 0, mf: 0, fd: 0, sgb: 0, bond: 0, other: 0 };
+    (t.rows || []).forEach(function (r) { o[C.viewClass(r.h)] += r.value || 0; }); // 2.14.6: SGBs / bonds have their own share
     return o;
   }
   function personReturnsCardHtml() {
     var ps = (S.persons || []).filter(function (p) { return personFolders(p.id).length; });
-    var all = C.summarize(S, ctx(), {}), R0 = returnsSet(all.rows), A0 = classSplit(all);
+    var all = summarizeForRender({}), R0 = returnsSet(all.rows), A0 = classSplit(all);
     var showOther = Math.abs(A0.other) >= 1;
-    var cols = ['stock', 'mf', 'fd'].concat(showOther ? ['other'] : []);
+    var cols = ['stock', 'mf', 'fd'].concat(['sgb', 'bond'].filter(function (k) { return Math.abs(A0[k]) >= 1; })).concat(showOther ? ['other'] : []);
     var splitTds = function (sp, bold) { return cols.map(function (k) { var v = sp[k]; return '<td class="num">' + (Math.abs(v) >= 1 ? (bold ? '<b>' + C.fmtShort(v) + '</b>' : C.fmtShort(v)) : '<span class="muted">—</span>') + '</td>'; }).join(''); };
     var retTds = function (R) { return ['ytd', 'qtd'].map(function (k) { return '<td class="num ' + cls(R[k].pct) + '" style="' + heatBg(R[k].pct, 15) + '">' + (isFinite(R[k].pct) ? C.fmtPct(R[k].pct) : '—') + '</td>'; }).join('') + '<td class="num ' + cls(R.yr.pct) + '">' + (isFinite(R.yr.pct) ? C.fmtPct(R.yr.pct) : '—') + '<small>' + esc(R.yr.label) + '</small></td>'; };
-    var rowsH = '<tr class="fam-row"><td><b>👪 Whole family</b></td><td class="num"><b>' + C.fmtShort(all.value) + '</b></td>' + splitTds(A0, true) + retTds(R0) + '</tr>';
+    var rowsH = '<tr class="fam-row"><td><b>👪 Whole family</b></td><td class="num"><b>' + C.fmtShort(all.value) + '</b></td><td class="num ' + cls(all.dayChange) + '">' + sgn(all.dayChange, C.fmtShort) + '</td><td class="num ' + cls(all.pnl) + '">' + sgn(all.pnl, C.fmtShort) + ' (' + C.fmtPct(all.pnlPct) + ')</td>' + splitTds(A0, true) + retTds(R0) + '</tr>';
     var inPerson = {};
     ps.forEach(function (p) {
       personFolders(p.id).forEach(function (m) { inPerson[m.id] = 1; });
       var t = personTotals(p.id); if (!t.rows.length) return; var R = returnsSet(t.rows);
-      rowsH += '<tr data-person="' + esc(p.id) + '"><td><i class="dot" style="background:' + esc(p.color || '#999') + '"></i>' + esc(p.name) + '</td><td class="num">' + C.fmtShort(t.value) + '</td>' + splitTds(classSplit(t)) + retTds(R) + '</tr>';
+      rowsH += '<tr data-person="' + esc(p.id) + '"><td><i class="dot" style="background:' + esc(p.color || '#999') + '"></i>' + esc(p.name) + '</td><td class="num">' + C.fmtShort(t.value) + '</td><td class="num ' + cls(t.dayChange) + '">' + sgn(t.dayChange, C.fmtShort) + '</td><td class="num ' + cls(t.pnl) + '">' + sgn(t.pnl, C.fmtShort) + ' (' + C.fmtPct(t.pnlPct) + ')</td>' + splitTds(classSplit(t)) + retTds(R) + '</tr>';
     });
     // holdings in no person's folder (no folder, or a folder not under a main name) still count in the family total: show them so the rows add up
     var loose = all.rows.filter(function (r) { return !inPerson[r.memberId]; });
     if (loose.length) {
-      var lt = { rows: loose, value: loose.reduce(function (s, r) { return s + (r.value || 0); }, 0) };
-      if (Math.abs(lt.value) >= 1) rowsH += '<tr><td><i class="dot" style="background:#999"></i>Not under a name <small>' + loose.length + ' holding' + (loose.length > 1 ? 's' : '') + ' · Menu › Check accounts</small></td><td class="num">' + C.fmtShort(lt.value) + '</td>' + splitTds(classSplit(lt)) + retTds(returnsSet(loose)) + '</tr>';
+      var lt = { rows: loose, value: loose.reduce(function (s, r) { return s + (r.value || 0); }, 0), invested: loose.reduce(function (s, r) { return s + (r.invested || 0); }, 0), pnl: loose.reduce(function (s, r) { return s + (r.pnl || 0); }, 0), dayChange: loose.reduce(function (s, r) { return s + (r.dayChange || 0); }, 0) };
+      if (Math.abs(lt.value) >= 1) rowsH += '<tr><td><i class="dot" style="background:#999"></i>Not under a name <small>' + loose.length + ' holding' + (loose.length > 1 ? 's' : '') + ' · Menu › Check accounts</small></td><td class="num">' + C.fmtShort(lt.value) + '</td><td class="num ' + cls(lt.dayChange) + '">' + sgn(lt.dayChange, C.fmtShort) + '</td><td class="num ' + cls(lt.pnl) + '">' + sgn(lt.pnl, C.fmtShort) + ' (' + C.fmtPct(lt.invested ? lt.pnl / lt.invested * 100 : 0) + ')</td>' + splitTds(classSplit(lt)) + retTds(returnsSet(loose)) + '</tr>';
     }
     var ref = A.periodRefs();
-    var head = '<th>Person</th><th class="num">Net worth</th><th class="num">Stocks</th><th class="num">MF</th><th class="num">FD</th>' + (showOther ? '<th class="num">Other</th>' : '') + '<th class="num">This year</th><th class="num">Q' + ref.quarter + '</th><th class="num">Yearly</th>';
+    var head = '<th>Person</th><th class="num">Total amount</th><th class="num">Today\'s profit</th><th class="num">Total profit</th><th class="num">Stocks</th><th class="num">MF</th><th class="num">FD</th>' + (cols.indexOf('sgb') >= 0 ? '<th class="num">SGB</th>' : '') + (cols.indexOf('bond') >= 0 ? '<th class="num">Bonds</th>' : '') + (showOther ? '<th class="num">Other</th>' : '') + '<th class="num">This year</th><th class="num">Q' + ref.quarter + '</th><th class="num">Yearly</th>';
     return '<div class="card span2"><h3>Net worth &amp; returns <span class="muted small">family and each person</span></h3><div class="tbl-wrap"><table class="tbl ret-tbl"><thead><tr>' + head + '</tr></thead><tbody>' + rowsH + '</tbody></table></div>' +
-      '<p class="hint">Net worth = Stocks + MF + FD' + (showOther ? ' + Other (PPF, EPF, NPS, gold, bonds, property…)' : '') + '. FDs count at today\'s value with interest accrued so far. This year = since 1 Jan ' + ref.year + ', this quarter = since the start of Q' + ref.quarter + ' (calendar). Start values: stock month-end closes, fund NAVs and FD accrual on that day; holdings bought later start at cost; PPF / EPF and other assets without history are left out. Yearly = XIRR when buy dates exist, else CAGR / simple return.</p></div>';
+      '<p class="hint">Net worth = Stocks + MF + FD' + (cols.indexOf('sgb') >= 0 ? ' + SGB' : '') + (cols.indexOf('bond') >= 0 ? ' + Bonds' : '') + (showOther ? ' + Other (PPF, EPF, NPS, gold, bonds, property…)' : '') + '. FDs count at today\'s value with interest accrued so far. This year = since 1 Jan ' + ref.year + ', this quarter = since the start of Q' + ref.quarter + ' (calendar). Start values: stock month-end closes, fund NAVs and FD accrual on that day; holdings bought later start at cost; PPF / EPF and other assets without history are left out. Yearly = XIRR when buy dates exist, else CAGR / simple return.</p></div>';
   }
 
   // ---------------- heatmaps: whole family / one person, green = gain, red = loss ----------------
@@ -5316,15 +7065,343 @@
     var box = $('#famTm', el); if (!box) return;
     var items = (S.persons || []).map(function (p) {
       var t = personTotals(p.id); if (!(t.value > 0)) return null;
-      var prev = t.value - t.dayChange;
-      return { pid: p.id, label: p.name, value: t.value, pct: heatMode === 'day' ? (prev ? t.dayChange / prev * 100 : NaN) : t.pnlPct };
+      return { pid: p.id, label: p.name, value: t.value, pct: personHeatPct(t) };
     }).filter(Boolean);
     drawTreemap(box, items, heatMode === 'day' ? 2 : 40);
   }
 
+  // ---------------- Stock Analysis: daily technicals + source-linked fundamentals ----------------
+  function stockAnalysisHoldings() {
+    var by = {};
+    S.holdings.filter(function (h) { return h.type === 'stock' && h.symbol; }).forEach(function (h) {
+      var symbol = C.yahooSymbol(h.symbol, h.exchange || 'NSE');
+      if (symbol && !by[symbol]) by[symbol] = { symbol: symbol, name: h.name || h.symbol };
+    });
+    return Object.keys(by).sort().map(function (k) { return by[k]; });
+  }
+  function stockAnalysisRsiText(n) {
+    if (!isFinite(n)) return 'Not enough history';
+    return n > 70 ? 'Overbought zone' : (n < 30 ? 'Oversold zone' : 'Neutral range');
+  }
+  function stockAnalysisVerdict(d, f, score) {
+    var short = d.price > d.ma20 && d.ma20 > d.ma50 ? 'Positive short-term alignment (price above the 20 and 50 DMA).' :
+      (d.price < d.ma20 && d.ma20 < d.ma50 ? 'Negative short-term alignment (price below the 20 and 50 DMA).' : 'Mixed short-term alignment around the 20 and 50 DMA.');
+    var medium = d.alignment === 'Bullish' ? 'Positive long-term alignment (price > 20 > 50 > 200 DMA).' :
+      (d.alignment === 'Bearish' ? 'Negative long-term alignment (price < 20 < 50 < 200 DMA).' : 'Mixed long-term moving-average alignment.');
+    var rsi = 'Daily RSI is ' + (isFinite(d.dailyRsi) ? d.dailyRsi.toFixed(1) : 'unavailable') + ' (' + stockAnalysisRsiText(d.dailyRsi).toLowerCase() + ').';
+    var pe = StockAnalysis.hasHistoricalPeAverage(f) && isFinite(f.pe) ? 'Current P/E is ' + C.fmtNum(f.pe, 1) + ' vs a calculated 5-year fiscal-year-end average of ' + C.fmtNum(f.peHistory.average, 1) + '.' : '';
+    var p = score === '' || score === undefined ? '' : 'Entered Piotroski score: ' + score + '/9 (' + StockAnalysis.scoreLabel(+score).toLowerCase() + ').';
+    return [short, medium, rsi, d.cross, pe, p].filter(Boolean).join(' ');
+  }
+  // 2.19.6: last analysis per share kept for this session: shown at once (badge "Cached") while fresh data loads
+  var saMem = {}, stockAnalysisCached = false;
+  function saAsOf(d) {
+    var b = d.bars && d.bars[d.bars.length - 1], t = d.time || (b && b.time);
+    return t ? new Date(t).toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' }) + ' IST' : '—';
+  }
+  function saCandleHtml(d) {
+    var b = d.bars && d.bars[d.bars.length - 1]; if (!b) return '';
+    var day = istDayKey(b.time), cs = candleState(day);
+    return '<p class="cndl ' + cs.kind + '">' + esc(cs.text) + '<small>Last candle ' + esc(shortDay(day)) + ': O ' + C.fmtNum(b.open, 2) + ' · H ' + C.fmtNum(b.high, 2) + ' · L ' + C.fmtNum(b.low, 2) + ' · C ' + C.fmtNum(b.close, 2) + '</small></p>';
+  }
+  function stockAnalysisResultHtml() {
+    if (stockAnalysisLoading) return '<div class="card span2 sa-status" role="status">Loading daily candles and Screener fundamentals for <b>' + esc(stockAnalysisTicker) + '</b>…</div>';
+    if (stockAnalysisError) return '<div class="card span2 sa-status warn-t" role="alert">' + esc(stockAnalysisError) + '</div>';
+    var d = stockAnalysisData, f = stockAnalysisFund;
+    if (!d) return '<div class="card span2 sa-status muted">Select a share from your saved Stocks list, then choose <b>Analyze stock</b>.</div>';
+    var score = stockAnalysisScores[d.symbol] === undefined ? '' : stockAnalysisScores[d.symbol];
+    var sourceSymbol = d.symbol.replace(/\.(NS|BO)$/, '');
+    var exchange = /\.BO$/.test(d.symbol) ? 'BSE' : 'NSE';
+    var screenerUrl = 'https://www.screener.in/company/' + encodeURIComponent(sourceSymbol) + '/';
+    var tvUrl = 'https://www.tradingview.com/symbols/' + exchange + '-' + encodeURIComponent(sourceSymbol) + '/';
+    var fscore = score === '' ? 'Enter a verified score' : esc(score) + '/9 · ' + esc(StockAnalysis.scoreLabel(+score));
+    var peCmp = f && f.peHistory && isFinite(f.pe) ? (f.pe <= f.peHistory.average * .9 ? 'Below' : (f.pe >= f.peHistory.average * 1.1 ? 'Above' : 'Near')) + ' the historical average' : 'Historical comparison unavailable';
+    var patterns = d.patterns.length ? '<ul class="sa-list">' + d.patterns.map(function (p) { return '<li><b>' + esc(p.name) + '</b> · ' + esc(p.side) + (p.level ? ' · near recent ' + esc(p.level) : ' · not confirmed at a recent support / resistance level') + '</li>'; }).join('') + '</ul>' : '<p class="muted">No named reversal pattern was detected in the latest candles.</p>';
+    var fetched = new Date(d.time).toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' });
+    var fundamentals = stockAnalysisFundLoading ?
+      '<p class="muted" role="status">Loading Screener fundamentals… Technical analysis is ready above.</p>' :
+      (f && isFinite(f.pe) ?
+      '<div class="sa-metrics"><div><small>Current P/E · Screener</small><b>' + C.fmtNum(f.pe, 1) + '</b></div><div><small>5-year fiscal-year-end average</small><b>' + (f.peHistory ? C.fmtNum(f.peHistory.average, 1) : 'Not enough history') + '</b></div><div><small>Relative to average</small><b>' + esc(peCmp) + '</b></div></div>' :
+      '<p class="muted">' + (f && f.error ? 'Screener data could not be loaded: ' + esc(f.error) + '. ' : 'Current P/E could not be read from the public Screener page. ') + 'Open the source to verify it.</p>');
+    return '<div class="dgrid sa-results">' +
+      '<section class="card span2 sa-result-head"><div><p class="eyebrow">' + (stockAnalysisCached ? 'SAVED EARLIER · REFRESHING' : 'LIVE MARKET DATA · YAHOO FINANCE') + '</p><h2>' + esc(d.name || d.symbol) + '</h2><p class="muted">' + esc(d.symbol) + ' · ' + esc(d.currency || 'currency unavailable') + ' · data time ' + esc(fetched) + '</p><p class="chart-src"><span class="src-badge src-' + (stockAnalysisCached ? 'cached' : 'yahoo') + '">' + (stockAnalysisCached ? 'Cached' : 'Yahoo') + '</span> Data as of ' + esc(saAsOf(d)) + '</p></div><b class="sa-price">' + esc(C.fmtNum(d.price, 2)) + ' ' + esc(d.currency) + '</b></section>' +
+      '<section class="card span2"><h3>Trend · daily moving averages</h3><div class="sa-metrics"><div><small>20 DMA</small><b>' + esc(C.fmtNum(d.ma20, 2)) + '</b></div><div><small>50 DMA</small><b>' + esc(C.fmtNum(d.ma50, 2)) + '</b></div><div><small>200 DMA</small><b>' + esc(C.fmtNum(d.ma200, 2)) + '</b></div><div><small>Alignment</small><b>' + esc(d.alignment) + '</b></div></div><p class="hint">' + esc(d.cross || 'No 50 / 200 DMA cross detected in the last 20 trading sessions.') + '</p></section>' +
+      '<section class="card"><h3>Momentum · RSI</h3><div class="sa-metrics"><div><small>Daily RSI (14)</small><b>' + esc(isFinite(d.dailyRsi) ? d.dailyRsi.toFixed(1) : '—') + '</b><small>' + esc(stockAnalysisRsiText(d.dailyRsi)) + '</small></div><div><small>Weekly RSI (14)</small><b>' + esc(isFinite(d.weeklyRsi) ? d.weeklyRsi.toFixed(1) : '—') + '</b><small>' + esc(stockAnalysisRsiText(d.weeklyRsi)) + '</small></div></div><p class="hint">RSI is a momentum measure, not a promise of a reversal.</p></section>' +
+      '<section class="card"><h3>Recent candles &amp; levels</h3>' + saCandleHtml(d) + patterns + '<p class="hint">Recent 20-session range: support area ' + esc(C.fmtNum(d.support, 2)) + ' · resistance area ' + esc(C.fmtNum(d.resistance, 2)) + '. These are approximate, not fixed levels.</p></section>' +
+      '<section class="card span2"><h3>Fundamentals</h3>' + fundamentals + '<div class="sa-actions"><a class="btn sm ghost" href="' + esc(screenerUrl) + '" target="_blank" rel="noopener noreferrer">Open Screener · fundamentals &amp; peers ↗</a><a class="btn sm ghost" href="' + esc(tvUrl) + '" target="_blank" rel="noopener noreferrer">Open TradingView chart ↗</a></div><div class="sa-score"><label for="saFScore">Piotroski F-score (verified manually)</label><input id="saFScore" type="number" min="0" max="9" step="1" value="' + esc(score) + '" placeholder="0–9"><span id="saScoreLabel">' + fscore + '</span></div><p class="hint">The public data feed does not provide a verified Piotroski score or peer median. Enter a score after checking the source; it is not saved. Historical P/E uses annual EPS and the nearest available daily close around each March fiscal year-end.</p></section>' +
+      '<section class="card span2"><h3>Signal summary · not investment advice</h3><p id="saVerdict">' + esc(stockAnalysisVerdict(d, f, score)) + '</p><p class="hint">Signals describe historical price data only. They do not predict returns or account for your risk, taxes or investment goals.</p></section></div>';
+  }
+  function runStockAnalysis(raw) {
+    var ticker = String(raw || '').trim();
+    if (!stockAnalysisHoldings().some(function (h) { return h.symbol === ticker; })) {
+      toast('Choose a share from your saved Stocks list.');
+      return;
+    }
+    var memo = saMem[ticker];
+    stockAnalysisTicker = ticker; stockAnalysisData = memo ? memo.d : null; stockAnalysisFund = memo ? memo.f : null; stockAnalysisError = ''; stockAnalysisLoading = !memo; stockAnalysisFundLoading = !memo; stockAnalysisCached = !!memo;
+    var request = ++stockAnalysisRequest, result = $('#saResult');
+    if (result) result.innerHTML = stockAnalysisResultHtml();
+    if (tab === 'fundamentals') render(true);
+    var chart = yahoo('/v8/finance/chart/' + encodeURIComponent(ticker) + '?range=5y&interval=1d', true).then(function (text) { return StockAnalysis.analyzeChart(text); });
+    var code = ticker.replace(/\.(NS|BO)$/, '');
+    var fundamentals = httpGet('https://www.screener.in/company/' + encodeURIComponent(code) + '/', null, { pri: true }).then(function (text) {
+      return StockAnalysis.parseFundamentals(text);
+    }).catch(function (e) { return { pe: NaN, eps: [], error: e.message }; });
+    fundamentals.then(function (f) {
+      if (request !== stockAnalysisRequest) return;
+      stockAnalysisFund = f; stockAnalysisFundLoading = false;
+      if (saMem[ticker] && !f.error) saMem[ticker].f = f;
+      if (stockAnalysisData) f.peHistory = StockAnalysis.historicalPeAverage(f, stockAnalysisData.bars, Date.now());
+      var out = $('#saResult'); if (out) out.innerHTML = stockAnalysisResultHtml();
+      if (tab === 'fundamentals') render(true);
+    });
+    chart.then(function (data) {
+      if (request !== stockAnalysisRequest) return;
+      stockAnalysisData = data; stockAnalysisLoading = false; stockAnalysisCached = false;
+      saMem[ticker] = { d: data, f: stockAnalysisFund };
+      if (stockAnalysisFund) stockAnalysisFund.peHistory = StockAnalysis.historicalPeAverage(stockAnalysisFund, data.bars, Date.now());
+      var out = $('#saResult'); if (out) out.innerHTML = stockAnalysisResultHtml();
+      bindStockAnalysisScore();
+      if (tab === 'fundamentals') render(true);
+    }).catch(function (e) {
+      if (request !== stockAnalysisRequest) return;
+      stockAnalysisLoading = false;
+      if (stockAnalysisData) { toast('Could not refresh ' + ticker + ': showing the earlier analysis'); var o2 = $('#saResult'); if (o2) o2.innerHTML = stockAnalysisResultHtml(); bindStockAnalysisScore(); return; }
+      stockAnalysisError = 'Could not load chart data for ' + ticker + ': ' + e.message + '. Check the ticker and network, then try again.';
+      var out = $('#saResult'); if (out) out.innerHTML = stockAnalysisResultHtml();
+      if (tab === 'fundamentals') render(true);
+    });
+  }
+  function bindStockAnalysisScore() {
+    var input = $('#saFScore'), label = $('#saScoreLabel');
+    if (!input || !label) return;
+    input.oninput = function () {
+      var v = input.value.trim(), n = v === '' ? NaN : +v;
+      if (v !== '' && (!isFinite(n) || n < 0 || n > 9 || Math.floor(n) !== n)) { label.textContent = 'Enter a whole number from 0 to 9'; return; }
+      if (v === '') delete stockAnalysisScores[stockAnalysisTicker];
+      else stockAnalysisScores[stockAnalysisTicker] = v;
+      label.textContent = v === '' ? 'Enter a verified score' : v + '/9 · ' + StockAnalysis.scoreLabel(n);
+      var verdict = $('#saVerdict');
+      if (verdict && stockAnalysisData) verdict.textContent = stockAnalysisVerdict(stockAnalysisData, stockAnalysisFund, v);
+    };
+  }
+  var FUNDAMENTAL_SECTIONS = [
+    { id: 'stock', label: 'Stock analysis', short: 'Trend, DMA, RSI, candles' },
+    { id: 'candles', label: 'Candlestick patterns', short: 'Patterns in saved family stocks' },
+    { id: 'company', label: 'Company & stock', short: 'Company, price, codes' },
+    { id: 'valuation', label: 'Valuation & size', short: 'Market cap, P/E, book value' },
+    { id: 'returns', label: 'Returns & performance', short: 'ROCE, ROE, EPS growth' },
+    { id: 'metrics', label: 'Financial metrics', short: 'Piotroski, Graham, debt' },
+    { id: 'history', label: 'Historical P/E', short: '3-year / 7-year average' },
+    { id: 'holding', label: 'Shareholding', short: 'Promoter, FII, DII' }
+  ];
+  function fundamentalMetricRows(d, f, score) {
+    var fields = f && f.fields ? f.fields : {};
+    var eps = f && f.eps && f.eps.length ? f.eps[f.eps.length - 1].value : NaN;
+    var epsLast = fields.epsLastYear;
+    var peRows = f && f.peHistory && f.peHistory.years ? f.peHistory.years : [];
+    var peAvg = function (n) {
+      var rows = peRows.slice(-n);
+      if (rows.length < n) return '';
+      return C.fmtNum(rows.reduce(function (sum, r) { return sum + r.pe; }, 0) / rows.length, 1);
+    };
+    var val = function (v) { return v === undefined || v === null || v === '' || (typeof v === 'number' && !isFinite(v)) ? 'Not available' : String(v); };
+    var groups = {
+      company: [
+        ['Company name', d ? d.name : 'Not available'],
+        ['Current price', d ? C.fmtNum(d.price, 2) : 'Not available'],
+        ['BSE code', 'Open Screener to verify'],
+        ['NSE symbol', d ? d.symbol.replace(/\.(NS|BO)$/, '') : 'Not available'],
+        ['F&O', 'Open Screener to verify']
+      ],
+      valuation: [
+        ['Market cap', val(fields.marketCap)],
+        ['Stock P/E', isFinite(f && f.pe) ? C.fmtNum(f.pe, 1) : 'Not available'],
+        ['Book value', val(fields.bookValue)],
+        ['High / Low', val(fields.highLow)],
+        ['Dividend yield', val(fields.dividendYield)],
+        ['Face value', val(fields.faceValue)]
+      ],
+      returns: [
+        ['ROCE', val(fields.roce)], ['ROE', val(fields.roe)],
+        ['EPS', isFinite(eps) ? C.fmtNum(eps, 2) : 'Not available'],
+        ['EPS last year', val(epsLast)],
+        ['EPS growth 5 years', val(fields.epsGrowth5y)]
+      ],
+      metrics: [
+        ['Piotroski score', score === '' ? 'Enter / verify manually' : score + '/9'],
+        ['Graham number', val(fields.grahamNumber)],
+        ['Debt to equity', val(fields.debtEquity)],
+        ['Industry P/E', val(fields.industryPe)]
+      ],
+      history: [
+        ['3-year P/E average', peAvg(3) || 'Not enough verified history'],
+        ['7-year P/E average', peAvg(7) || 'Not enough verified history'],
+        ['Calculated 5-year P/E average', f && f.peHistory ? C.fmtNum(f.peHistory.average, 1) : 'Not enough verified history']
+      ],
+      holding: [
+        ['Promoter holding', val(fields.promoterHolding)],
+        ['FII holding', val(fields.fiiHolding)],
+        ['DII holding', val(fields.diiHolding)]
+      ]
+    };
+    return groups;
+  }
+  function renderFundamentalAnalysis(el) {
+    var holdings = stockAnalysisHoldings();
+    var options = holdings.map(function (h) { return '<option value="' + esc(h.symbol) + '">' + esc(h.name) + ' · ' + esc(h.symbol) + '</option>'; }).join('');
+    var isCandles = fundamentalSection === 'candles';
+    var picker = isCandles ? '' : holdings.length ?
+      '<form class="card span2 sa-form" id="fundForm"><label for="fundTicker">Choose a saved share</label><div class="sa-form-row"><select id="fundTicker" required><option value="" disabled' + (stockAnalysisTicker ? '' : ' selected') + '>Select a saved share</option>' + options + '</select><button class="btn" type="submit">' + (fundamentalSection === 'stock' ? 'Analyze stock' : 'Load fundamentals') + '</button></div></form>' :
+      '<section class="card span2 sa-form"><h3>No saved shares yet</h3><p class="muted">Add a stock from the Stocks menu first.</p></section>';
+    var result = '';
+    if (isCandles) {
+      result = '<div id="fundCandleResult" class="span2"></div>';
+    } else if (fundamentalSection === 'stock') {
+      if (stockAnalysisLoading) result = '<section class="card span2 sa-status" role="status">Loading Stock Analysis for <b>' + esc(stockAnalysisTicker) + '</b>…</section>';
+      else if (stockAnalysisError) result = '<section class="card span2 sa-status warn-t" role="alert">' + esc(stockAnalysisError) + '</section>';
+      else if (!stockAnalysisData) result = '<section class="card span2 sa-status muted">Select a saved share to open Stock Analysis.</section>';
+      else result = '<div id="fundSaResult" class="span2">' + stockAnalysisResultHtml() + '</div>';
+    } else if (stockAnalysisLoading) {
+      result = '<section class="card span2 sa-status" role="status">Loading fundamentals for <b>' + esc(stockAnalysisTicker) + '</b>…</section>';
+    } else if (stockAnalysisError) {
+      result = '<section class="card span2 sa-status warn-t" role="alert">' + esc(stockAnalysisError) + '</section>';
+    } else if (!stockAnalysisData) {
+      result = '<section class="card span2 sa-status muted">Select a saved share to open its fundamental fields.</section>';
+    } else {
+      var d = stockAnalysisData, f = stockAnalysisFund, score = stockAnalysisScores[d.symbol] === undefined ? '' : stockAnalysisScores[d.symbol];
+      var sourceSymbol = d.symbol.replace(/\.(NS|BO)$/, '');
+      var screenerUrl = 'https://www.screener.in/company/' + encodeURIComponent(sourceSymbol) + '/';
+      var groups = fundamentalMetricRows(d, f, score);
+      var active = FUNDAMENTAL_SECTIONS.filter(function (s) { return s.id === fundamentalSection; })[0] || FUNDAMENTAL_SECTIONS[0];
+      result = '<section class="card span2"><h3>' + esc(active.label) + '</h3><div class="fund-metrics">' + groups[active.id].map(function (m) {
+        return '<div><small>' + esc(m[0]) + '</small><b>' + esc(m[1]) + '</b></div>';
+      }).join('') + '</div>' +
+        '<div class="sa-actions mt"><a class="btn sm ghost" href="' + esc(screenerUrl) + '" target="_blank" rel="noopener noreferrer">Verify on Screener.in ↗</a></div>' +
+        (stockAnalysisFundLoading ? '<p class="hint" role="status">Loading company fundamentals…</p>' : '') +
+        '<p class="hint">Values marked unavailable could not be verified from the public source. No field is estimated or invented.</p></section>';
+    }
+    var menu = '<section class="card span2 fund-menu"><h3>Analysis menu</h3><div class="fund-sections">' + FUNDAMENTAL_SECTIONS.map(function (s) {
+      return '<button type="button" data-fund-section="' + esc(s.id) + '" class="' + (fundamentalSection === s.id ? 'on' : '') + '" aria-pressed="' + (fundamentalSection === s.id) + '"><b>' + esc(s.label) + '</b><small>' + esc(s.short) + '</small></button>';
+    }).join('') + '</div></section>';
+    el.innerHTML = '<div class="dgrid"><section class="card span2 sa-intro"><p class="eyebrow">ALL STOCK ANALYSIS IN ONE PLACE</p><h2>Fundamental &amp; stock analysis</h2><p class="muted">Choose technical Stock Analysis, scan family candlestick patterns, or view any fundamental section from this menu.</p></section>' + menu + picker + result +
+      '<p class="hint span2">For investment decisions, verify every number on the source pages and company filings. This is financial information, not investment advice.</p></div>';
+    if (isCandles) renderCandlestickPatterns($('#fundCandleResult', el));
+    var form = $('#fundForm', el);
+    if (form) form.onsubmit = function (e) { e.preventDefault(); runStockAnalysis($('#fundTicker', el).value); };
+    $$('[data-fund-section]', el).forEach(function (b) {
+      b.onclick = function () { fundamentalSection = b.getAttribute('data-fund-section'); render(true); };
+    });
+    if (fundamentalSection === 'stock' && stockAnalysisData) bindStockAnalysisScore();
+  }
+
+  var CANDLE_TYPES = [
+    { id: 'all', label: 'All patterns', desc: 'Latest detected patterns' },
+    { id: 'hammer', label: 'Hammer', desc: 'Bullish rejection near support' },
+    { id: 'shooting', label: 'Shooting star', desc: 'Bearish rejection near resistance' },
+    { id: 'doji', label: 'Doji', desc: 'Market indecision' },
+    { id: 'bull-engulf', label: 'Bullish engulfing', desc: 'Two-candle bullish reversal' },
+    { id: 'bear-engulf', label: 'Bearish engulfing', desc: 'Two-candle bearish reversal' },
+    { id: 'morning', label: 'Morning star', desc: 'Three-candle bullish reversal' },
+    { id: 'evening', label: 'Evening star', desc: 'Three-candle bearish reversal' }
+  ];
+  function candlePatternMatches(type, patternName) {
+    var n = String(patternName || '').toLowerCase();
+    if (type === 'hammer') return /hammer/.test(n);
+    if (type === 'shooting') return /shooting/.test(n);
+    if (type === 'doji') return /doji/.test(n);
+    if (type === 'bull-engulf') return /bullish engulfing/.test(n);
+    if (type === 'bear-engulf') return /bearish engulfing/.test(n);
+    if (type === 'morning') return /morning star/.test(n);
+    if (type === 'evening') return /evening star/.test(n);
+    return true;
+  }
+  function candlePatternInfo(patternName) {
+    var n = String(patternName || '').toLowerCase();
+    if (/hammer/.test(n)) return { signal: 'Bullish', text: 'A long lower wick shows sellers pushed price down, then buyers recovered it. Best read near support; wait for the next candle to confirm.' };
+    if (/shooting/.test(n)) return { signal: 'Bearish', text: 'A long upper wick shows buyers reached higher prices, then sellers rejected them. Best read near resistance; wait for confirmation.' };
+    if (/doji/.test(n)) return { signal: 'Neutral', text: 'Open and close are nearly equal, showing indecision. It matters most after an extended move or near support / resistance.' };
+    if (/bullish engulfing/.test(n)) return { signal: 'Bullish', text: 'The latest green candle fully covers the previous red candle, showing a possible shift from selling to buying.' };
+    if (/bearish engulfing/.test(n)) return { signal: 'Bearish', text: 'The latest red candle fully covers the previous green candle, showing a possible shift from buying to selling.' };
+    if (/morning star/.test(n)) return { signal: 'Bullish', text: 'Three candles show an extended sell-off, a small indecisive middle candle and renewed buying. Context and confirmation are important.' };
+    if (/evening star/.test(n)) return { signal: 'Bearish', text: 'Three candles show an extended rise, a small indecisive middle candle and renewed selling. Context and confirmation are important.' };
+    return { signal: 'Technical', text: 'Check the location, volume and next candle before drawing a conclusion.' };
+  }
+  function scanFamilyCandles(force) {
+    if (candleScanLoading && !force) return;
+    var holdings = stockAnalysisHoldings();
+    if (!holdings.length) { candleScanResults = []; candleScanError = 'Add a stock to the family portfolio first.'; render(true); return; }
+    candleScanLoading = true; candleScanError = ''; candleScanResults = [];
+    candleScanDone = false;
+    var request = ++candleScanRequest;
+    var jobs = holdings.map(function (h) {
+      return yahoo('/v8/finance/chart/' + encodeURIComponent(h.symbol) + '?range=1y&interval=1d')
+        .then(function (text) { return StockAnalysis.analyzeChart(text); })
+        .then(function (d) {
+          var matches = d.patterns.filter(function (p) { return candlePatternMatches(candleFilter, p.name); });
+          if (!matches.length) return null;
+          var hs = S.holdings.filter(function (x) { return x.type === 'stock' && C.yahooSymbol(x.symbol, x.exchange || 'NSE') === h.symbol; });
+          var owners = hs.map(function (x) { var m = member(x.memberId), p = m ? person(m.personId) : null; return p ? p.name : (m ? m.name : 'Family'); }).filter(function (v, i, a) { return v && a.indexOf(v) === i; });
+          var last = d.bars[d.bars.length - 1];
+          return { symbol: d.symbol, name: d.name || h.name, price: d.price, date: last ? last.time : d.time, patterns: matches, alignment: d.alignment, owners: owners };
+        })
+        .catch(function () { return null; });
+    });
+    Promise.all(jobs).then(function (rows) {
+      if (request !== candleScanRequest) return;
+      candleScanResults = rows.filter(Boolean).sort(function (a, b) { return a.name.localeCompare(b.name); });
+      candleScanLoading = false;
+      candleScanDone = true;
+      render(true);
+    });
+  }
+  function renderCandlestickPatterns(el) {
+    var hasStocks = stockAnalysisHoldings().length > 0;
+    if (!hasStocks) {
+      candleScanResults = [];
+      candleScanError = 'Add a stock to the family portfolio first.';
+      candleScanDone = false;
+    } else if (candleScanError === 'Add a stock to the family portfolio first.') {
+      candleScanError = '';
+    }
+    var type = CANDLE_TYPES.filter(function (t) { return t.id === candleFilter; })[0] || CANDLE_TYPES[0];
+    var intro = '<section class="card span2 sa-intro"><p class="eyebrow">LATEST AVAILABLE DAILY CANDLE</p><h2>Candlestick patterns</h2><p class="muted">Choose a pattern to check every saved family stock. Context at support / resistance and confirmation on the next candle matter more than a candle alone.</p></section>';
+    var picker = '<section class="card span2 candle-picker"><h3>Pattern menu</h3><div class="candle-types">' + CANDLE_TYPES.map(function (t) {
+      return '<button type="button" data-candle-type="' + esc(t.id) + '" class="' + (candleFilter === t.id ? 'on' : '') + '" aria-pressed="' + (candleFilter === t.id) + '"><b>' + esc(t.label) + '</b><small>' + esc(t.desc) + '</small></button>';
+    }).join('') + '</div></section>';
+    var status = '';
+    if (candleScanLoading) status = '<section class="card span2 sa-status" role="status">Scanning family stocks for <b>' + esc(type.label) + '</b>…</section>';
+    else if (candleScanError) status = '<section class="card span2 sa-status warn-t" role="alert">' + esc(candleScanError) + '</section>';
+    else {
+      status = '<section class="card span2"><div class="row between"><div><h3 style="margin:0">Latest family matches</h3><small class="muted">' + candleScanResults.length + ' of ' + stockAnalysisHoldings().length + ' held stocks</small></div><button type="button" class="btn sm ghost" id="candleRefresh">Refresh</button></div>';
+      if (candleScanResults.length) {
+        status += '<div class="candle-results">' + candleScanResults.map(function (r) {
+          var pats = r.patterns.map(function (p) {
+            var info = candlePatternInfo(p.name);
+            return '<div class="candle-match"><div class="row between"><b>' + esc(p.name) + '</b><span class="badge ' + (info.signal === 'Bullish' ? 'gain' : (info.signal === 'Bearish' ? 'loss' : '')) + '">' + esc(info.signal) + '</span></div><p>' + esc(info.text) + '</p>' + (p.level ? '<small class="muted">Context: near recent ' + esc(p.level) + '</small>' : '<small class="muted">Context: no recent support / resistance confirmation</small>');
+          }).join('</div>');
+          var date = r.date ? C.fmtDate(new Date(r.date)) : 'Latest available';
+          return '<div class="candle-result"><div class="row between"><div><b>' + esc(r.name) + '</b><div class="muted small">' + esc(r.symbol) + ' · ' + esc(r.owners.join(', ') || 'Family') + '</div></div><div class="li-right"><b>' + esc(C.fmtNum(r.price, 2)) + '</b><small class="muted">' + esc(date) + '</small></div></div>' + pats + '<button type="button" class="btn sm ghost candle-open" data-candle-symbol="' + esc(r.symbol) + '">Open full analysis ›</button></div>';
+        }).join('') + '</div>';
+      } else status += '<p class="muted">No ' + esc(type.label.toLowerCase()) + ' detected on the latest available daily candle.</p>';
+      status += '</section>';
+    }
+    var guide = '<section class="card"><h3>Golden rule</h3><p>Check support / resistance, trend, moving averages and volume, then wait for the next candle to confirm. A named pattern is not a buy or sell signal by itself.</p></section>';
+    el.innerHTML = '<div class="dgrid">' + intro + picker + status + guide +
+      '<p class="hint span2">Daily Yahoo Finance candles are used when available. Some exchanges have delayed or missing sessions. This information is for technical analysis only, not investment advice.</p></div>';
+    $$('[data-candle-type]', el).forEach(function (b) {
+      b.onclick = function () { candleFilter = b.getAttribute('data-candle-type'); candleScanDone = false; scanFamilyCandles(true); };
+    });
+    var refresh = $('#candleRefresh', el); if (refresh) refresh.onclick = function () { scanFamilyCandles(true); };
+    $$('[data-candle-symbol]', el).forEach(function (b) {
+      b.onclick = function () { var symbol = b.getAttribute('data-candle-symbol'); setTab('stockanalysis'); setTimeout(function () { runStockAnalysis(symbol); }, 0); };
+    });
+    if (hasStocks && !candleScanDone && !candleScanLoading) setTimeout(function () { scanFamilyCandles(); }, 0);
+  }
+
   // ---------------- Stocks / Mutual funds menus (own list + totals + charts) ----------------
   var stockFilter = { cls: 'stock', q: '', pnl: '', position: '', cap: 'all' };
-  var mfFilter = { cls: 'mf', q: '', pnl: '', position: '' };
+  var mfFilter = { cls: 'mf', q: '', pnl: '', position: '', plat: '' };
   function assetSummaryHtml(rows, label) {
     var inv = 0, val = 0, pnl = 0, day = 0;
     rows.forEach(function (r) { inv += r.invested; val += r.value; pnl += r.pnl; day += r.dayChange; });
@@ -5332,7 +7409,7 @@
     return '<div class="kpis asset-kpis"><div class="kpi k1"><small>' + esc(label) + ' value</small><b>' + C.fmtShort(val) + '</b><span>' + rows.length + ' holdings · ' + esc(scopeName()) + '</span></div>' +
       '<div class="kpi k2"><small>Invested</small><b>' + C.fmtShort(inv) + '</b><span>cost</span></div>' +
       '<div class="kpi ' + (pnl >= 0 ? 'k2' : 'k5') + '"><small>Total P&amp;L</small><b>' + sgn(pnl, C.fmtShort) + '</b><span>' + C.fmtPct(inv ? pnl / inv * 100 : 0) + '</span></div>' +
-      '<div class="kpi ' + (day >= 0 ? 'k3' : 'k5') + '"><small>Today</small><b>' + sgn(day, C.fmtShort) + '</b><span>' + C.fmtPct(prev ? day / prev * 100 : 0) + '</span></div></div>';
+      '<div class="kpi ' + (day >= 0 ? 'k3' : 'k5') + '"><small>' + dayWord() + '</small><b>' + sgn(day, C.fmtShort) + '</b><span>' + C.fmtPct(prev ? day / prev * 100 : 0) + '</span></div></div>';
   }
   function renderStocks(el) {
     var t = C.summarize(S, ctx(), scopeOpts());
@@ -5353,25 +7430,29 @@
   function renderMfs(el) {
     var t = C.summarize(S, ctx(), scopeOpts());
     var rows = t.rows.filter(function (r) { return r.type === 'mf'; });
-    var top = '<div class="dgrid">' + assetSummaryHtml(rows, 'Mutual funds').replace('class="kpis asset-kpis"', 'class="kpis asset-kpis span2"');
+    var top = '<div class="dgrid">' + mfMigNoticeHtml() + mfPickHtml() + assetSummaryHtml(rows, 'Mutual funds').replace('class="kpis asset-kpis"', 'class="kpis asset-kpis span2"');
     if (rows.length) {
       top += '<div class="card"><h3>Returns · mutual funds</h3><div class="hero-mini">' + heroReturnsHtml(rows) + '</div></div>';
       var byP = {}; rows.forEach(function (r) { var m = member(r.memberId), p = m && person(m.personId); var k = p ? p.name : 'Unassigned'; byP[k] = (byP[k] || 0) + r.value; });
       var pi = Object.keys(byP).map(function (k, i) { return { label: k, value: byP[k], color: Charts.PALETTE[i % Charts.PALETTE.length] }; }).sort(function (a, b) { return b.value - a.value; });
       top += '<div class="card"><h3>By person</h3><div class="donut-wrap"><canvas id="mfP"></canvas>' + legend(pi) + '</div></div>';
+      var pgs = platformGroups(rows);
+      top += '<div class="card"><h3>By broker / platform <span class="muted small">tap to filter</span></h3>' + barsHtml(pgs.map(function (g, i) { return { label: g.label, value: g.val, color: Charts.PALETTE[(i + 3) % Charts.PALETTE.length], sub: g.n + ' · ' + C.fmtPct(g.inv ? (g.val - g.inv) / g.inv * 100 : 0), attr: ' data-mfplatbar="' + esc(g.key) + '"' }; })) + '</div>';
       top += heatCardHtml('mfTm', 'mf');
     }
     top += '</div>';
     renderHoldings(el, { lock: 'mf', filter: mfFilter, top: top, after: function () {
       var c = $('#mfP', el); if (c) Charts.donut(c, pi, { size: 120 });
       bindHeatCard(el, 'mfTm', rows, 'mf');
+      bindMigNotice(el);
+      $$('[data-mfplatbar]', el).forEach(function (n) { n.onclick = function () { var k = n.getAttribute('data-mfplatbar'); mfFilter.plat = mfFilter.plat === k ? '' : k; render(true); }; });
     } });
-    ensureMfRefs();
+    ensureMfRefs(); ensureMfCodes();
+    setTimeout(function () { if (tab === 'mfs') ensureMfStars(); }, 1200); // 2.20.0: star ratings, behind the NAV refresh
   }
 
   // ---------------- Fixed deposits menu (calculator view) ----------------
   var fdShowMatured = false, fdShowClosed = false;
-  var fdTreeShut = (function () { try { return JSON.parse(localStorage.getItem('fp_fdTreeShut') || '{}') || {}; } catch (e) { return {}; } })(); // collapsed tree nodes (2.8.1)
   // 2.8.0: a matured FD is never closed automatically: it stays in net worth (at its maturity value) with a
   // "Matured – not redeemed" badge until the user marks it Redeemed (paid out, stored as fdStatus 'closed' as in 2.7.9) or Renewed.
   function fdMaturityValue(h) { var f = C.fdValue(h); return +h.maturityAmount > 0 ? +h.maturityAmount : Math.round(f.maturity || +h.principal || 0); }
@@ -5383,12 +7464,317 @@
       else { delete h.fdStatus; delete h.closedDate; }
     }, st ? nm + (st === 'closed' ? ' marked redeemed' : ' marked renewed') + ' · out of net worth' : nm + ' is active again');
   }
-  function openRenewedFd(id) {
+  function openRenewedFd(id, file) {
     var o = S.holdings.filter(function (x) { return x.id === id && x.type === 'fd'; })[0]; if (!o) return;
     var md = C.fdValue(o).maturityDate;
-    var d = { id: C.uid(), type: 'fd', memberId: o.memberId, source: o.source || 'Manual', bank: o.bank || '', nominee: o.nominee || '', principal: fdMaturityValue(o),
+    var d = { id: C.uid(), type: 'fd', memberId: o.memberId, source: o.source || 'Manual', bank: o.bank || '', bankShort: o.bankShort || '', nominee: o.nominee || '', principal: fdMaturityValue(o),
       startDate: md ? isoDay(md) : C.isoDate(new Date()), tenureMonths: o.tenureMonths || 0, tenureDays: o.tenureDays || 0, compounding: o.compounding || 'quarterly', remind: o.remind !== false, renewedFrom: o.id };
-    openForm('fd', d, { isNew: true, title: 'Add renewed FD' });
+    if (o.holderName) d.holderName = o.holderName;
+    if (o.maturityInstr) d.maturityInstr = o.maturityInstr;
+    openForm('fd', d, { isNew: true, title: 'Add renewed FD', scanFile: file || null });
+  }
+  // ---- 2.8.3: maturity instruction, "Renewed or redeemed?" (2.14.5 wording), renewal copies and the renewal chain ----
+  var FD_INSTR = [['', '—'], ['renew', 'Auto renewal'], ['withdraw', 'Withdraw on maturity'], ['unsure', 'Not sure']];
+  function fdInstrLabel(v) { var o = FD_INSTR.filter(function (x) { return x[0] === v; })[0]; return o && v ? o[1] : ''; }
+  function fdById(id) { return id ? S.holdings.filter(function (x) { return x.id === id && x.type === 'fd'; })[0] : null; }
+  function fdName(h) { return (h.bankShort || FdGroup.bankShort(h.bank) || 'FD') + (h.fdNo ? ' #' + h.fdNo : '') + (h.startDate ? ' · ' + C.fmtDate(h.startDate) : ''); }
+  // oldest -> newest, following renewedFrom / renewedTo (guarded against loops)
+  function fdChain(h) {
+    var seen = {}, back = [], cur = h;
+    while (cur && cur.renewedFrom && !seen[cur.id]) { seen[cur.id] = 1; cur = fdById(cur.renewedFrom); if (cur && !seen[cur.id]) back.unshift(cur); else break; }
+    var out = back.concat([h]); seen = {}; out.forEach(function (x) { seen[x.id] = 1; }); cur = h;
+    while (cur && cur.renewedTo) { cur = fdById(cur.renewedTo); if (!cur || seen[cur.id]) break; seen[cur.id] = 1; out.push(cur); }
+    return out;
+  }
+  function fdChainHtml(h) {
+    var ch = fdChain(h); if (ch.length < 2) return '';
+    return '<div class="card soft fd-chainbox"><b>↻ Renewal chain</b> <span class="muted small">' + ch.length + ' terms</span>' + ch.map(function (x, i) {
+      var f = C.fdValue(x);
+      return '<div class="row between small fd-chain-row' + (x.id === h.id ? ' on' : '') + '"><span>' + (i + 1) + '. ' + esc(fdName(x)) + (f.maturityDate ? ' → ' + C.fmtDate(f.maturityDate) : '') + ' · ' + C.fmtINR(+x.principal || 0, 0) + ' · ' + ((+x.rate || 0).toFixed(2)) + '%</span>' + ((x.renewalDocIds || []).length ? '<button type="button" class="btn sm ghost" data-fdact="viewren" data-fid="' + esc(x.id) + '">View copy</button>' : '') + '</div>';
+    }).join('') + '</div>';
+  }
+  function linkRenewalDocs(newId, ids) {
+    if (!ids || !ids.length) return;
+    var n = fdById(newId), o = n && fdById(n.renewedFrom);
+    [n, o].forEach(function (x) { if (!x) return; x.renewalDocIds = (x.renewalDocIds || []).concat(ids.filter(function (i) { return (x.renewalDocIds || []).indexOf(i) < 0; })); });
+    save(); render(true);
+  }
+  function viewRenewalCopy(id) {
+    var h = fdById(id), ids = (h && h.renewalDocIds) || []; if (!ids.length || !window.Vault) return;
+    Promise.all(ids.map(function (i) { return Vault.getDoc(i).catch(function () { return null; }); })).then(function (docs) {
+      var live = docs.filter(Boolean);
+      if (live.length !== ids.length) { var keep = live.map(function (d) { return d.id; }); fdChain(h).forEach(function (x) { if (x.renewalDocIds) x.renewalDocIds = x.renewalDocIds.filter(function (i) { return keep.indexOf(i) >= 0 || ids.indexOf(i) < 0; }); }); save(); render(true); }
+      if (!live.length) return toast('The renewal copy was deleted from Documents');
+      if (live.length === 1) return viewDoc(live[0].id);
+      picker('Renewal copies', live.map(function (d) { return { label: d.name, sub: fmtLocal(new Date(d.added)), value: d.id }; }), function (v) { viewDoc(v); });
+    });
+  }
+  // attach the renewal advice later. With a renewed FD already added: the copy is linked to both. Without one: the
+  // copy opens "Add renewed FD" and is scanned there to fill it in.
+  function attachRenewalCopy(id) {
+    var h = fdById(id); if (!h) return;
+    var nw = h.renewedFrom ? h : fdById(h.renewedTo);
+    var inp0 = document.createElement('input'); inp0.type = 'file'; inp0.accept = 'application/pdf,image/*'; inp0.style.display = 'none'; document.body.appendChild(inp0);
+    inp0.onchange = function () {
+      var f = (inp0.files || [])[0]; inp0.remove(); if (!f) return;
+      if (f.size > 25 * 1048576) return toast('File is over 25 MB');
+      if (!nw) { if (!C.fdInactive(h)) setFdStatus(h.id, 'renewed'); openRenewedFd(h.id, f); return; }
+      saveFdDocs(nw, [f]);
+    };
+    inp0.click();
+  }
+  function fdAskHtml(h, f) {
+    var ins = h.maturityInstr === 'renew' ? 'Set to auto-renew at the bank. ' : (h.maturityInstr === 'withdraw' ? 'Set to be paid out on maturity. ' : '');
+    return '<div class="fd-ask mt"><b>Matured on ' + C.fmtDate(f.maturityDate) + ': Renewed or redeemed?</b><div class="small muted">' + ins + 'Still counted in net worth at its maturity value (' + C.fmtINR(fdMaturityValue(h), 0) + ') until you mark it redeemed or renewed. It is never closed automatically.</div>' +
+      '<div class="row wrap gap mt"><button type="button" class="btn sm' + (h.maturityInstr === 'withdraw' ? ' ghost' : '') + '" data-fdact="autorenewed" data-fid="' + esc(h.id) + '">↻ Renewed</button><button type="button" class="btn sm' + (h.maturityInstr === 'withdraw' ? '' : ' ghost') + '" data-fdact="withdrawn" data-fid="' + esc(h.id) + '">Mark redeemed</button></div></div>';
+  }
+  function fdLinksHtml(h) {
+    var x = '', rf = fdById(h.renewedFrom), rt = fdById(h.renewedTo), docs = (h.renewalDocIds || []).length;
+    if (rt) { var nf = C.fdValue(rt); x += '<div class="fd-renewinfo"><b>↻ ' + (h.maturityInstr === 'renew' ? 'Auto-renewed' : 'Renewed') + (rt.startDate ? ' on ' + C.fmtDate(rt.startDate) : '') + '</b> · new rate <b>' + ((+rt.rate || nf.rate || 0).toFixed(2)) + '%</b> · new principal ' + C.fmtINR(+rt.principal || 0, 0) + ' · new maturity <b>' + C.fmtINR(+rt.maturityAmount > 0 ? +rt.maturityAmount : (nf.maturity || 0), 0) + '</b>' + (nf.maturityDate ? ' on ' + C.fmtDate(nf.maturityDate) : '') + '</div>'; }
+    if (rf) x += '<span>↻ Renewal of <a href="#" data-fdact="goto" data-fid="' + esc(rf.id) + '">' + esc(fdName(rf)) + '</a></span>';
+    if (rt) x += '<span>→ Renewed as <a href="#" data-fdact="goto" data-fid="' + esc(rt.id) + '">' + esc(fdName(rt)) + '</a></span>';
+    var btn = '';
+    if (docs) btn += '<button type="button" class="btn sm ghost" data-fdact="viewren" data-fid="' + esc(h.id) + '">📄 View renewal copy</button>';
+    else if (rf || h.fdStatus === 'renewed') {
+      var auto = h.maturityInstr === 'renew' || (rf && rf.maturityInstr === 'renew');
+      btn += '<span class="small muted grow">' + (auto ? 'Auto-renewed: attach the bank’s renewal advice when you have it.' : 'No renewal advice copy yet.') + '</span><button type="button" class="btn sm ghost" data-fdact="attachren" data-fid="' + esc(h.id) + '">📎 Attach renewal copy</button>';
+    }
+    return x || btn ? '<div class="fd-links small mt">' + x + (btn ? '<div class="row wrap gap">' + btn + '</div>' : '') + '</div>' : '';
+  }
+  function bindFdActs(el) {
+    $$('[data-fdact]', el).forEach(function (b) {
+      b.onclick = function (e) {
+        e.stopPropagation(); e.preventDefault();
+        var a = b.getAttribute('data-fdact'), id = b.getAttribute('data-fid');
+        if (a === 'closed' || a === 'withdrawn') setFdStatus(id, 'closed');
+        else if (a === 'renewed' || a === 'autorenewed') { setFdStatus(id, 'renewed'); openRenewedFd(id); }
+        else if (a === 'renewadd') openRenewedFd(id);
+        else if (a === 'reopen') setFdStatus(id, '');
+        else if (a === 'goto') openHolding(id);
+        else if (a === 'viewren') viewRenewalCopy(id);
+        else if (a === 'attachren') attachRenewalCopy(id);
+      };
+    });
+  }
+  // ======================= 2.14.6: Sovereign Gold Bonds (SGBs) and bonds =======================
+  // Own classes (C.viewClass 'sgb' / 'bond'), own screens (tabs 'sgbs' / 'bonds'), own forms. A screen / tile shows
+  // automatically when the portfolio holds one; otherwise only after ticking Settings > Show SGBs / Show Bonds.
+  // "Add SGB" / "Add bond" are always in the + menus. Matured ones stay in net worth until marked Redeemed.
+  var DEBT = { sgb: { tab: 'sgbs', icon: '🪙', one: 'SGB', many: 'SGBs', long: 'Sovereign Gold Bonds', set: 'showSgb' }, bond: { tab: 'bonds', icon: '📜', one: 'bond', many: 'Bonds', long: 'Bonds', set: 'showBond' } };
+  var debtShowRedeemed = { sgb: false, bond: false };
+  function debtHeld(kind) { return C.hasDebt(S, kind); }
+  function debtShown(kind) { return !!S && !!S.settings && (debtHeld(kind) || !!S.settings[DEBT[kind].set]); }
+  function debtTabShown(t) { return t === 'sgbs' ? debtShown('sgb') : (t === 'bonds' ? debtShown('bond') : true); }
+  // drawer menu entries; the rail is rebuilt when they change
+  function syncDebtNav() {
+    var ch = false;
+    $$('#tabbar [data-tab="sgbs"], #tabbar [data-tab="bonds"]').forEach(function (b) { var hid = !debtTabShown(b.getAttribute('data-tab')); if (b.hidden !== hid) { b.hidden = hid; ch = true; } });
+    if (ch) { var rail = $('#navRail'); if (rail) { rail.innerHTML = ''; if (!rail.hidden) applyMenuLayout(); } }
+  }
+  function debtSymbols() {
+    var set = {};
+    S.holdings.forEach(function (h) { if (C.isDebt(h) && h.symbol && !C.debtRedeemed(h)) set[C.yahooSymbol(h.symbol, h.exchange)] = 1; });
+    return Object.keys(set);
+  }
+  function toastAction(msg, label, fn, ms) {
+    var t = $('#toast'); t.innerHTML = '<span>' + esc(msg) + '</span> <button type="button" class="toast-undo">' + esc(label) + '</button>';
+    t.classList.add('show', 'has-btn');
+    clearTimeout(t._h); t._h = setTimeout(function () { t.classList.remove('show', 'has-btn'); }, ms || 10000);
+    $('.toast-undo', t).onclick = function () { clearTimeout(t._h); t.classList.remove('show', 'has-btn'); fn(); };
+  }
+  function debtMovedText(moved) {
+    var n = { sgb: 0, bond: 0 }; moved.forEach(function (x) { n[x.kind]++; });
+    return [n.sgb ? n.sgb + ' SGB' + (n.sgb === 1 ? '' : 's') : '', n.bond ? n.bond + ' bond' + (n.bond === 1 ? '' : 's') : ''].filter(Boolean).join(' and ');
+  }
+  function undoDebtMoves(ids) {
+    var n = 0; S.holdings.forEach(function (h) { if (ids.indexOf(h.id) >= 0 && C.undoDebt(h)) n++; });
+    if (S.settings.debt2146) S.settings.debt2146.undone = (S.settings.debt2146.undone || 0) + n;
+    save(); render(true); toast(n ? n + ' moved back' : 'Nothing to move back');
+  }
+  // one-time notice for the 2.14.6 move (C.migrate sets pending); shown once the app is unlocked and the cover is gone
+  function debtMigNotice() {
+    var mg = S.settings.debt2146;
+    if (!mg || !mg.pending || appLocked || document.querySelector('#splash:not(.out)')) return;
+    mg.pending = 0; save();
+    var moved = (mg.moved || []).filter(function (x) { return S.holdings.some(function (h) { return h.id === x.id && C.isDebt(h); }); });
+    if (!moved.length) return;
+    setTimeout(function () { toastAction(debtMovedText(moved) + ' found in your holdings: now under SGBs / Bonds (nothing deleted)', 'Undo', function () { undoDebtMoves(moved.map(function (x) { return x.id; })); }, 12000); }, 600);
+  }
+  // after an import: SGB / bond rows that came in as stocks (C.toDebt in draftToHolding)
+  function debtImportNotice(ids) {
+    if (!ids.length) return;
+    var moved = S.holdings.filter(function (h) { return ids.indexOf(h.id) >= 0 && C.isDebt(h); }).map(function (h) { return { id: h.id, kind: h.subtype }; });
+    if (moved.length) setTimeout(function () { toastAction(debtMovedText(moved) + ' imported under SGBs / Bonds', 'Keep as stocks', function () { undoDebtMoves(moved.map(function (x) { return x.id; })); }); }, 2600);
+  }
+  function setDebtStatus(id, st) {
+    var h = S.holdings.filter(function (x) { return x.id === id && C.isDebt(x); })[0]; if (!h) return;
+    var nm = h.name || h.series || h.symbol || DEBT[h.subtype].one;
+    doChange((st ? 'Redeem ' : 'Reopen ') + nm, function () {
+      if (st) { h.debtStatus = 'redeemed'; var md = C.isSgb(h) ? C.sgbMaturityDate(h) : C.parseDate(h.maturityDate); h.closedDate = h.closedDate || (md && md <= new Date() ? isoDay(md) : C.isoDate(new Date())); }
+      else { delete h.debtStatus; delete h.closedDate; }
+    }, st ? nm + ' marked redeemed · out of net worth' : nm + ' is active again');
+  }
+  function debtPriceTag(r) {
+    var s = r.m.priceSource;
+    if (r.m.legacy) return ' <span class="badge" title="Entered as a total value">YOUR VALUE</span>';
+    if (s === 'face') return ' <span class="badge" title="No market price: valued at face value">FACE VALUE</span>';
+    if (s === 'cost') return ' <span class="badge warn" title="No price loaded: valued at ' + (r.cls === 'sgb' ? 'issue / buy' : 'purchase') + ' price">AT COST</span>';
+    if (s === 'live' || s === 'stale') return ' ' + srcTag(CACHE.quotes[C.yahooSymbol(r.h.symbol, r.h.exchange)]) + priceTag(s);
+    return priceTag(s);
+  }
+  function renderDebt(el, kind) {
+    var D = DEBT[kind], sg = kind === 'sgb';
+    var t = C.summarize(S, ctx(), Object.assign(scopeOpts(), { includeClosed: true }));
+    var all0 = t.rows.filter(function (r) { return r.cls === kind; });
+    var closed = all0.filter(function (r) { return C.debtRedeemed(r.h); }), all = all0.filter(function (r) { return !C.debtRedeemed(r.h); });
+    var matured = all.filter(function (r) { return r.m.matured; });
+    var inv = 0, val = 0, inc = 0, perYear = 0, units = 0, nextR = null;
+    all.forEach(function (r) {
+      inv += r.invested; val += r.value; units += +r.h.qty || 0;
+      var i = sg ? r.m.sgb : r.m.bond;
+      if (i) { inc += sg ? i.paid : i.accrued; perYear += i.perYear || 0; if (i.next && (!nextR || i.next < (sg ? nextR.m.sgb : nextR.m.bond).next)) nextR = r; }
+    });
+    var ni = nextR ? (sg ? nextR.m.sgb : nextR.m.bond) : null;
+    var x = '<div class="dgrid">';
+    x += '<div class="kpis span2 asset-kpis"><div class="kpi k1"><small>' + D.many + ' in net worth</small><b>' + all.length + '</b><span>' + (matured.length ? matured.length + ' matured – not redeemed' : (sg ? C.fmtNum(units, 3) + ' g of gold' : esc(scopeName()))) + '</span></div>' +
+      '<div class="kpi k2"><small>Invested</small><b>' + C.fmtShort(inv) + '</b><span>' + (sg ? 'issue / buy price' : 'purchase price') + '</span></div>' +
+      '<div class="kpi k3"><small>Value today</small><b>' + C.fmtShort(val) + '</b><span class="' + cls(val - inv) + '">' + sgn(val - inv, C.fmtShort) + ' ' + C.fmtPct(inv ? (val - inv) / inv * 100 : 0) + '</span></div>' +
+      '<div class="kpi k4"><small>' + (sg ? 'Interest received so far' : 'Accrued coupon') + '</small><b>' + C.fmtShort(inc) + '</b><span>' + C.fmtShort(perYear) + ' a year' + (ni ? ' · next ' + C.fmtDate(ni.next) : '') + '</span></div></div>';
+    x += '<div class="card span2"><div class="row between wrap gap"><h3 style="margin:0">' + esc(D.long) + ' <span class="muted small">' + (sg ? '2.5% a year on the issue price, paid half-yearly · matures 8 years after issue' : 'coupon, accrued interest and maturity') + '</span></h3><div class="row gap"><button class="btn sm" data-act="adddebt">+ Add ' + D.one + '</button></div></div>';
+    if (!all0.length) x += '<div class="empty"><div class="em">' + D.icon + '</div>No ' + D.many + ' yet. ' + (sg ? 'Add a Sovereign Gold Bond with its series, grams, issue price and issue date: interest earned, the next payout and today’s value (live NSE price when the SGB symbol is known, e.g. SGBFEB32IV) are worked out.' : 'Add a bond, NCD, G-sec or T-bill with face value, quantity, coupon and maturity date: accrued coupon, next coupon and value (live price for listed bonds, else your price, else face value) are worked out.') + ' SGBs and bonds in an imported demat statement are recognised automatically.</div>';
+    var list = matured.concat(all.filter(function (r) { return !r.m.matured; }).sort(function (a, b) { return b.value - a.value; }));
+    function card(r) {
+      var h = r.h, i = (sg ? r.m.sgb : r.m.bond) || {}, red = C.debtRedeemed(h), md = i.maturityDate, start = sg ? i.issueDate : C.parseDate(h.issueDate);
+      var prog = start && md && md > start ? Math.max(0, Math.min(100, (Date.now() - start) / (md - start) * 100)) : 0;
+      var kv = sg ? [['Grams', r.m.legacy ? '—' : C.fmtNum(h.qty, 4)], ['Issue price / g', +h.issuePrice > 0 ? C.fmtINR(+h.issuePrice) : '—'], ['Price / g', r.m.legacy ? '—' : (isFinite(r.m.price) ? C.fmtINR(r.m.price) : '—')], ['Value today', C.fmtINR(r.value, 0)], ['Gain', '<span class="' + cls(r.pnl) + '">' + sgn(r.pnl, function (v) { return C.fmtINR(v, 0); }) + '</span>'], ['Interest so far', '<span class="gain">' + C.fmtINR(i.paid || 0, 0) + '</span>' + (i.paidCount ? '<small>' + i.paidCount + ' payouts</small>' : '')]]
+        : [['Quantity', r.m.legacy ? '—' : C.fmtNum(h.qty, 4)], ['Face value', +h.faceValue > 0 ? C.fmtINR(+h.faceValue) : '—'], ['Price', r.m.legacy ? '—' : (isFinite(r.m.price) ? C.fmtINR(r.m.price) : '—')], ['Value today', C.fmtINR(r.value, 0)], ['Gain', '<span class="' + cls(r.pnl) + '">' + sgn(r.pnl, function (v) { return C.fmtINR(v, 0); }) + '</span>'], ['Accrued coupon', '<span class="gain">' + C.fmtINR(i.accrued || 0, 0) + '</span>']];
+      var miss = [];
+      if (sg) { if (!h.issueDate) miss.push('issue date'); if (!(+h.issuePrice > 0)) miss.push('issue price'); }
+      else { if (!h.maturityDate) miss.push('maturity date'); if (!(+h.coupon > 0) && h.couponFreq !== 'none') miss.push('coupon %'); if (!(+h.faceValue > 0)) miss.push('face value'); }
+      if (r.m.legacy) miss.unshift(sg ? 'grams' : 'quantity');
+      return '<div class="fd-card' + (r.m.matured ? ' matured' : '') + (red ? ' closed' : '') + '" data-id="' + esc(r.id) + '"><div class="row between"><div><b>' + esc(r.name) + '</b>' + debtPriceTag(r) + (red ? ' <span class="badge">REDEEMED</span>' : (r.m.matured ? ' <span class="badge warn fd-unred">MATURED</span> <small class="muted">not redeemed</small>' : '')) + '<div class="li-sub">' + esc(r.member) + (h.symbol ? ' · ' + esc(C.cleanSymbol(h.symbol)) : '') + (h.isin ? ' · ' + esc(h.isin) : '') + '</div></div><div class="fd-rate">' + (sg ? (i.rate || 0).toFixed(2) + '%' : (+h.coupon > 0 ? (+h.coupon).toFixed(2) + '%' : '—')) + '<small>' + (sg ? 'half-yearly' : esc(C.couponText(h.couponFreq))) + '</small></div></div>' +
+        '<div class="fd-kv">' + kv.map(function (k) { return '<div><small>' + k[0] + '</small><b>' + k[1] + '</b></div>'; }).join('') + '</div>' +
+        (i.next ? '<div class="small mt">Next ' + (sg ? 'interest' : 'coupon') + ': <b>' + C.fmtINR(i.nextAmount, 0) + '</b> on ' + C.fmtDate(i.next) + (sg && h.datesEstimated ? ' <span class="muted">(dates estimated from the series name – edit for exact)</span>' : '') + '</div>' : '') +
+        (md ? '<div class="fd-prog"><i style="width:' + prog.toFixed(1) + '%"></i></div><div class="row between small muted"><span>' + (start ? C.fmtDate(start) : '—') + '</span><span>' + (r.m.matured ? 'matured' : Math.max(0, Math.ceil((md - Date.now()) / 86400000)) + ' days left') + '</span><span>' + C.fmtDate(md) + '</span></div>' : '') +
+        (miss.length ? '<div class="warn-t small mt">Add ' + esc(miss.join(', ')) + ' to calculate.</div>' : '') +
+        (red ? '<div class="row wrap gap mt fd-acts"><span class="small muted grow">Redeemed' + (h.closedDate ? ' on ' + C.fmtDate(h.closedDate) : '') + ' · not in net worth</span><button type="button" class="btn sm ghost" data-dbact="reopen" data-did="' + esc(r.id) + '">Mark active</button></div>'
+          : (r.m.matured ? '<div class="fd-ask mt"><b>Matured on ' + C.fmtDate(md) + '</b><div class="small muted">Still counted in net worth' + (sg ? ' at the last price' : ' at face value') + ' until you mark it redeemed. It is never closed automatically.</div><div class="row wrap gap mt"><button type="button" class="btn sm" data-dbact="redeem" data-did="' + esc(r.id) + '">Mark redeemed</button></div></div>' : '')) + '</div>';
+    }
+    if (list.length) x += '<div class="fd-grid mt">' + list.map(card).join('') + '</div>';
+    if (matured.length) x += '<p class="hint mt">' + matured.length + ' matured ' + (matured.length === 1 ? D.one + ' is' : D.many + ' are') + ' still counted in net worth until you tap <i>Mark redeemed</i>.</p>';
+    if (closed.length) {
+      x += ' <button class="btn ghost sm mt" data-act="debtclosed">' + (debtShowRedeemed[kind] ? 'Hide' : 'Show') + ' redeemed (' + closed.length + ')</button>';
+      if (debtShowRedeemed[kind]) x += '<div class="section-title" style="margin:14px 0 6px">Redeemed <span class="muted small">' + closed.length + ' · not counted in net worth</span></div><div class="fd-grid">' + closed.map(card).join('') + '</div>';
+    }
+    x += '</div>';
+    if (all.length > 1) {
+      var byY = {}; all.forEach(function (r) { var i = sg ? r.m.sgb : r.m.bond, md = i && i.maturityDate; if (md) { var y = md.getUTCFullYear(); byY[y] = (byY[y] || 0) + r.value; } });
+      if (Object.keys(byY).length) x += '<div class="card"><h3>Maturity ladder <span class="muted small">value by year of maturity</span></h3>' + barsHtml(Object.keys(byY).sort().map(function (y) { return { label: y, value: byY[y], color: 'var(--accent)' }; })) + '</div>';
+    }
+    x += '</div><p class="hint">' + (sg ? 'Value = grams × live NSE / BSE price of the SGB (when its symbol is known and a price loads), else your price per gram, else the issue / buy price. Interest = grams × issue price × 2.5% ÷ 2 every six months from the issue date (only payouts after your buy date count). The redemption value at maturity is set by RBI from the gold price.' : 'Value = quantity × live price for an exchange-listed bond (when a price loads), else your price, else face value; a matured bond counts at face value until marked redeemed. Accrued coupon = coupon since the last coupon date, with coupon dates counted back from the maturity date.') + ' Today’s change follows the same checks as stocks (only a fresh exchange price with a real previous close).</p>';
+    el.innerHTML = x;
+    $$('[data-id]', el).forEach(function (n) { n.onclick = function () { openHolding(n.getAttribute('data-id')); }; });
+    $$('[data-act="adddebt"]', el).forEach(function (n) { n.onclick = function () { openDebtForm(kind, null); }; });
+    $$('[data-act="debtclosed"]', el).forEach(function (n) { n.onclick = function () { debtShowRedeemed[kind] = !debtShowRedeemed[kind]; render(true); }; });
+    $$('[data-dbact]', el).forEach(function (b) { b.onclick = function (e) { e.stopPropagation(); e.preventDefault(); setDebtStatus(b.getAttribute('data-did'), b.getAttribute('data-dbact') === 'redeem' ? 'redeemed' : ''); }; });
+  }
+  function debtNum(v) { return v === '' || v === undefined || v === null ? '' : +v; }
+  function openDebtForm(kind, h0, fopts) {
+    fopts = fopts || {};
+    var sg = kind === 'sgb', D = DEBT[kind], isNew = !h0 || !!fopts.isNew;
+    var h = h0 ? JSON.parse(JSON.stringify(h0)) : { id: C.uid(), type: 'other', subtype: kind, memberId: defaultFolderId(), source: 'Manual' };
+    if (sg && (h.rate === undefined || h.rate === '')) h.rate = C.SGB_RATE;
+    if (!sg && isNew && !h.couponFreq) h.couponFreq = 'yearly';
+    var legacy = !isNew && !(+h.qty > 0) && (+h.invested > 0 || h.currentValue !== undefined && h.currentValue !== '');
+    openSheet(fopts.title || ((isNew ? 'Add ' : 'Edit ') + (sg ? 'Sovereign Gold Bond' : 'bond')), function (body) {
+      var x = fld('Folder (person · account)', '<select id="f_member">' + memberOptions(h.memberId) + '</select>');
+      if (sg) {
+        x += fld('Series', inp('f_name', h.name || h.series, 'text', 'placeholder="e.g. SGB 2023-24 Series IV"'));
+        x += '<div class="grid2">' + fld('NSE / BSE symbol (optional)', inp('f_symbol', h.symbol, 'text', 'autocapitalize="characters" placeholder="e.g. SGBFEB32IV"')) + fld('Exchange', '<select id="f_exch"><option' + (h.exchange !== 'BSE' ? ' selected' : '') + '>NSE</option><option' + (h.exchange === 'BSE' ? ' selected' : '') + '>BSE</option></select>') + '</div>';
+        x += '<div class="grid2">' + fld('Units (grams)', inp('f_qty', h.qty, 'number', 'inputmode="decimal" step="any"')) + fld('Issue price per gram (₹)', inp('f_ip', h.issuePrice, 'number', 'inputmode="decimal" step="any"')) + '</div>';
+        x += '<div class="grid2">' + fld('Issue date', inp('f_issue', h.issueDate, 'date')) + fld('Maturity date (issue + 8 years)', inp('f_mat', h.maturityDate, 'date')) + '</div>';
+        x += '<div class="grid2">' + fld('Interest (% a year)', inp('f_rate', h.rate, 'number', 'inputmode="decimal" step="any"')) + fld('Bought on (if later, on the exchange)', inp('f_buy', h.buyDate, 'date')) + '</div>';
+        x += '<div class="grid2">' + fld('Buy price per gram (₹, if not the issue price)', inp('f_avg', +h.avgPrice > 0 && +h.avgPrice !== +h.issuePrice ? h.avgPrice : '', 'number', 'inputmode="decimal" step="any" placeholder="= issue price"')) + fld('Your price per gram (₹, when no live price)', inp('f_mp', h.manualPrice, 'number', 'inputmode="decimal" step="any" placeholder="optional"')) + '</div>';
+      } else {
+        x += fld('Bond / NCD name', inp('f_name', h.name, 'text', 'placeholder="e.g. 8.30% REC Tax-free Bonds 2027, 7.26% GOI 2033"'));
+        x += '<div class="grid2">' + fld('ISIN (optional)', inp('f_isin', h.isin, 'text', 'autocapitalize="characters" placeholder="e.g. INE020B07HN8"')) + fld('NSE / BSE symbol (optional)', inp('f_symbol', h.symbol, 'text', 'autocapitalize="characters" placeholder="listed bonds only"')) + '</div>';
+        x += '<div class="grid2">' + fld('Exchange', '<select id="f_exch"><option' + (h.exchange !== 'BSE' ? ' selected' : '') + '>NSE</option><option' + (h.exchange === 'BSE' ? ' selected' : '') + '>BSE</option></select>') + fld('Face value per unit (₹)', inp('f_face', h.faceValue, 'number', 'inputmode="decimal" step="any" placeholder="e.g. 1000"')) + '</div>';
+        x += '<div class="grid2">' + fld('Quantity (units)', inp('f_qty', h.qty, 'number', 'inputmode="decimal" step="any"')) + fld('Purchase price per unit (₹)', inp('f_avg', h.avgPrice, 'number', 'inputmode="decimal" step="any" placeholder="= face value"')) + '</div>';
+        x += '<div class="grid2">' + fld('Coupon (% a year)', inp('f_cpn', h.coupon, 'number', 'inputmode="decimal" step="any"')) + fld('Coupon paid', '<select id="f_freq">' + [['yearly', 'Yearly'], ['half-yearly', 'Half-yearly'], ['quarterly', 'Quarterly'], ['monthly', 'Monthly'], ['none', 'Cumulative / zero coupon']].map(function (o) { return '<option value="' + o[0] + '"' + ((h.couponFreq || 'yearly') === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select>') + '</div>';
+        x += '<div class="grid2">' + fld('Maturity date', inp('f_mat', h.maturityDate, 'date')) + fld('Allotment / buy date (optional)', inp('f_issue', h.issueDate || h.buyDate, 'date')) + '</div>';
+        x += fld('Your price per unit (₹, when no live price)', inp('f_mp', h.manualPrice, 'number', 'inputmode="decimal" step="any" placeholder="optional · else face value"'));
+      }
+      x += '<details class="card soft"' + (legacy ? ' open' : '') + '><summary><b>Only totals (no ' + (sg ? 'grams' : 'quantity') + ')</b></summary><div class="hint">Used only when ' + (sg ? 'grams are' : 'quantity is') + ' blank, as before 2.14.6.</div><div class="grid2">' + fld('Invested (₹)', inp('f_inv', legacy ? h.invested : '', 'number', 'inputmode="decimal" step="any"')) + fld('Current value (₹)', inp('f_cur', legacy ? h.currentValue : '', 'number', 'inputmode="decimal" step="any"')) + '</div></details>';
+      if (!isNew) x += '<div class="grid2">' + fld('Status', '<select id="f_dst"><option value=""' + (C.debtRedeemed(h) ? '' : ' selected') + '>Active (matured ones stay active until redeemed)</option><option value="redeemed"' + (C.debtRedeemed(h) ? ' selected' : '') + '>Redeemed (paid out)</option></select>') + fld('Redeemed on', inp('f_cdate', h.closedDate || '', 'date')) + '</div>';
+      x += fld('Notes', inp('f_notes', h.notes));
+      x += '<div class="preview-box" id="f_prev"></div><br>';
+      x += '<button class="btn block" id="f_save">' + (isNew ? 'Add' : 'Save changes') + '</button>';
+      if (!isNew && h.debtFrom) x += '<br><button class="btn ghost block" id="f_back" type="button">Move back to ' + (h.debtFrom.type === 'stock' ? 'stocks' : 'Other › ' + esc(C.CLASS_LABEL[h.debtFrom.subtype] || 'Other')) + '</button>';
+      if (!isNew) x += '<br><br><button class="btn danger block" id="f_del">Delete</button>';
+      body.innerHTML = x;
+      var g = function (id) { var e = $('#' + id, body); return e ? e.value.trim() : ''; };
+      var matAuto = sg && !h.maturityDate;
+      function read(o) {
+        o.memberId = g('f_member') || o.memberId; o.name = g('f_name'); o.symbol = C.cleanSymbol(g('f_symbol')); o.exchange = g('f_exch') || 'NSE';
+        o.qty = debtNum(g('f_qty')); o.manualPrice = debtNum(g('f_mp')); o.notes = g('f_notes');
+        if (sg) {
+          o.series = o.name; o.issuePrice = debtNum(g('f_ip')); o.issueDate = g('f_issue'); o.maturityDate = g('f_mat'); o.rate = g('f_rate') === '' ? C.SGB_RATE : +g('f_rate'); o.buyDate = g('f_buy');
+          o.avgPrice = debtNum(g('f_avg')) || o.issuePrice;
+        } else {
+          o.isin = g('f_isin').toUpperCase(); o.faceValue = debtNum(g('f_face')); o.avgPrice = debtNum(g('f_avg')) || o.faceValue; o.coupon = debtNum(g('f_cpn')); o.couponFreq = g('f_freq') || 'yearly'; o.maturityDate = g('f_mat'); o.issueDate = g('f_issue');
+        }
+        if (!(+o.qty > 0)) { o.invested = +g('f_inv') || 0; o.currentValue = g('f_cur') === '' ? '' : +g('f_cur'); }
+        return o;
+      }
+      function preview() {
+        var p = $('#f_prev', body); if (!p) return;
+        var o = read(JSON.parse(JSON.stringify(h))), r = C.holdingRow(o, { quotes: CACHE.quotes, members: S.members });
+        var i = (sg ? r.m.sgb : r.m.bond) || {};
+        if (!(+o.qty > 0) && !(+o.invested > 0)) { p.innerHTML = 'Enter ' + (sg ? 'grams and the issue price' : 'quantity and face value') + ' to see the value' + (sg ? ', interest and next payout.' : ', accrued coupon and maturity.'); return; }
+        p.innerHTML = '<div class="fd-kv calc"><div><small>Invested</small><b>' + C.fmtINR(r.invested, 0) + '</b></div><div><small>Value today</small><b>' + C.fmtINR(r.value, 0) + '</b><small>' + esc({ live: 'live price', stale: 'last known price', manual: 'your price', file: 'statement price', face: 'face value', cost: 'at cost' }[r.m.priceSource] || '') + '</small></div>' +
+          (sg ? '<div><small>Interest so far</small><b class="gain">' + C.fmtINR(i.paid || 0, 0) + '</b></div><div><small>Per payout</small><b>' + C.fmtINR(i.perPayout || 0, 0) + '</b></div><div><small>Next payout</small><b>' + (i.next ? C.fmtDate(i.next) : '—') + '</b></div><div><small>Matures</small><b>' + (i.maturityDate ? C.fmtDate(i.maturityDate) : '—') + '</b></div>'
+            : '<div><small>Accrued coupon</small><b class="gain">' + C.fmtINR(i.accrued || 0, 0) + '</b></div><div><small>Coupon a year</small><b>' + C.fmtINR(i.perYear || 0, 0) + '</b></div><div><small>Next coupon</small><b>' + (i.next ? C.fmtDate(i.next) : '—') + '</b></div><div><small>At maturity</small><b>' + (i.redemption ? C.fmtINR(i.redemption, 0) : '—') + '</b></div>') + '</div>' +
+          (o.symbol ? '<small class="muted">Price symbol ' + esc(C.yahooSymbol(o.symbol, o.exchange)) + (S.settings.liveExchange ? ' · NSE / BSE first' : '') + '</small>' : '');
+      }
+      $$('input,select', body).forEach(function (e) { e.addEventListener('input', preview); e.addEventListener('change', preview); });
+      if (sg) {
+        $('#f_issue', body).addEventListener('change', function () { var d = C.parseDate(g('f_issue')); if (d && (matAuto || !g('f_mat'))) { $('#f_mat', body).value = C.isoDate(C.addMonths(d, 96)); matAuto = true; preview(); } });
+        $('#f_mat', body).addEventListener('input', function () { matAuto = false; });
+        $('#f_symbol', body).addEventListener('change', function () { var si = C.sgbSeriesInfo(g('f_symbol')); if (si && !g('f_issue') && !g('f_mat')) { $('#f_issue', body).value = si.issueDate; $('#f_mat', body).value = si.maturityDate; matAuto = true; toast('Dates estimated from the series name: check them against your SGB statement'); preview(); } });
+      }
+      preview();
+      $('#f_save', body).onclick = function () {
+        var o = read(h);
+        if (!(+o.qty > 0) && !(+o.invested > 0)) return toast(sg ? 'Enter the grams (or a total invested)' : 'Enter the quantity (or a total invested)');
+        if (sg && +o.qty > 0 && !(+o.issuePrice > 0) && !(+o.avgPrice > 0)) return toast('Enter the issue price per gram');
+        if (!sg && +o.qty > 0 && !(+o.faceValue > 0) && !(+o.avgPrice > 0) && !(+o.manualPrice > 0)) return toast('Enter the face value or the purchase price');
+        if (!o.name) o.name = o.symbol || (sg ? 'Sovereign Gold Bond' : 'Bond');
+        if (o.issueDate && o.maturityDate && C.parseDate(o.maturityDate) <= C.parseDate(o.issueDate)) return toast('The maturity date must be after the issue date');
+        if (sg && (o.issueDate !== (h0 || {}).issueDate || o.maturityDate !== (h0 || {}).maturityDate)) delete o.datesEstimated;
+        ['symbol', 'isin', 'buyDate', 'issueDate', 'maturityDate', 'notes'].forEach(function (k) { if (o[k] === '') delete o[k]; });
+        if ($('#f_dst', body)) { if (g('f_dst') === 'redeemed') { o.debtStatus = 'redeemed'; o.closedDate = g('f_cdate') || o.closedDate || C.isoDate(new Date()); } else { delete o.debtStatus; delete o.closedDate; } }
+        if (+o.qty > 0) { var r = C.holdingRow(o, { quotes: CACHE.quotes, members: S.members }); o.invested = Math.round(r.invested * 100) / 100; o.currentValue = Math.round(r.value * 100) / 100; } // totals for older app versions
+        o.type = 'other'; o.subtype = kind;
+        var ix = S.holdings.findIndex(function (y) { return y.id === o.id; });
+        if (ix >= 0) S.holdings[ix] = o; else S.holdings.push(o);
+        save();
+        while (sheetStack.length) closeTop();
+        toast(isNew ? D.one.charAt(0).toUpperCase() + D.one.slice(1) + ' added' : 'Saved');
+        if (tab !== D.tab) setTab(D.tab); else render(true);
+        if (o.symbol) refreshAll();
+      };
+      if ($('#f_back', body)) $('#f_back', body).onclick = function () { var o = S.holdings.filter(function (y) { return y.id === h.id; })[0]; if (o && C.undoDebt(o)) { save(); while (sheetStack.length) closeTop(); toast('Moved back'); render(true); } };
+      if ($('#f_del', body)) $('#f_del', body).onclick = function () { deleteHolding(h); };
+    }, '', { size: 'form' });
+  }
+  function debtSettingsHtml() {
+    return '<div class="card"><h3>SGBs &amp; bonds</h3>' + ['sgb', 'bond'].map(function (k) {
+      var held = debtHeld(k), D = DEBT[k];
+      return '<label class="row check-row"><input type="checkbox" data-dshow="' + k + '"' + (held || S.settings[D.set] ? ' checked' : '') + (held ? ' disabled' : '') + '> <span><b>Show ' + D.many + '</b><small class="hint" style="display:block">' + (held ? 'Shown automatically: your portfolio holds ' + D.many + '.' : 'Tick to add the ' + D.long + ' screen and tile' + (k === 'sgb' ? ' (Sovereign Gold Bonds: 2.5% interest, 8-year term)' : ' (bonds, NCDs, G-secs, T-bills)') + '. “Add ' + D.one + '” is always in the + menu.') + '</small></span></label>';
+    }).join('') + '</div>';
+  }
+  function bindDebtSettings(el) {
+    $$('[data-dshow]', el).forEach(function (c) { c.onchange = function () { var k = c.getAttribute('data-dshow'); S.settings[DEBT[k].set] = c.checked ? 1 : 0; save(); render(true); if (c.checked) toast(DEBT[k].long + ' screen added · Menu › Home tiles'); }; });
   }
   function fdCompLabel(c) { return { quarterly: 'quarterly', monthly: 'monthly', 'half-yearly': 'half-yearly', yearly: 'yearly', simple: 'simple interest' }[c || 'quarterly'] || 'quarterly'; }
   function renderFds(el) {
@@ -5409,40 +7795,45 @@
     // 2.8.0: matured FDs still count in net worth, so they are always listed first until redeemed / renewed
     list = matured.slice().sort(function (a, b) { return a.m.fd.maturityDate - b.m.fd.maturityDate; }).concat(list);
     function fdCard(r) {
-      var f = r.m.fd || {}, h = r.h, p0 = +h.principal || 0, inact = C.fdInactive(h);
+      var f = r.m.fd || {}, h = r.h, p0 = +h.principal || (f.principalDerived ? f.principal : 0), inact = C.fdInactive(h);
       var prog = f.totalDays ? Math.min(100, f.elapsedDays / f.totalDays * 100) : 0;
       var miss = [];
       if (!h.startDate) miss.push('start date'); if (!(h.tenureMonths || h.tenureDays)) miss.push('tenure / maturity date'); if (!(f.rate > 0)) miss.push('rate (or maturity amount)');
       var diff = +h.maturityAmount > 0 && f.maturity ? +h.maturityAmount - f.maturity : 0;
-      return '<div class="fd-card' + (f.matured ? ' matured' : '') + (inact ? ' closed' : '') + '" data-id="' + esc(r.id) + '"><div class="row between"><div><b>' + esc(h.bank || 'FD') + '</b>' + (h.fdNo ? ' <small class="muted">#' + esc(h.fdNo) + '</small>' : '') + (h.nominee ? ' <small class="muted">· Nominee: ' + esc(h.nominee) + '</small>' : '') + (inact ? ' <span class="badge">' + (h.fdStatus === 'renewed' ? 'RENEWED' : 'REDEEMED') + '</span>' : (f.matured ? ' <span class="badge warn fd-unred">Matured – not redeemed</span>' : '')) + '<div class="li-sub">' + esc(r.member) + '</div></div><div class="fd-rate">' + (f.rate ? (+f.rate).toFixed(2) + '%' : '—') + '<small>' + (f.rateDerived ? 'from maturity amt' : fdCompLabel(f.compounding)) + '</small></div></div>' +
+      return '<div class="fd-card' + (f.matured ? ' matured' : '') + (inact ? ' closed' : '') + '" data-id="' + esc(r.id) + '"><div class="row between"><div><b>' + esc(h.bank || 'FD') + '</b>' + (h.fdNo ? ' <small class="muted">#' + esc(h.fdNo) + '</small>' : '') + (h.nominee ? ' <small class="muted">· Nominee: ' + esc(h.nominee) + '</small>' : '') + (inact ? ' <span class="badge">' + (h.fdStatus === 'renewed' ? 'RENEWED' : 'REDEEMED') + '</span>' : (f.matured ? ' <span class="badge warn fd-unred">MATURED</span> <small class="muted">not redeemed</small>' : '')) + '<div class="li-sub">' + esc(r.member) + '</div></div><div class="fd-rate">' + (f.rate ? (+f.rate).toFixed(2) + '%' : '—') + '<small>' + (f.rateDerived ? 'from maturity amt' : fdCompLabel(f.compounding)) + '</small></div></div>' +
         '<div class="fd-kv"><div><small>Principal</small><b>' + C.fmtINR(p0, 0) + '</b></div><div><small>Value today</small><b>' + C.fmtINR(r.value, 0) + '</b></div><div><small>Interest so far</small><b class="gain">' + C.fmtINR(f.interestEarned || 0, 0) + '</b></div>' +
         '<div><small>Maturity amount</small><b>' + C.fmtINR(f.maturity || p0, 0) + '</b></div><div><small>Interest at maturity</small><b class="gain">' + C.fmtINR(f.interestAtMaturity || 0, 0) + '</b></div><div><small>Effective yield</small><b>' + (f.yield ? f.yield.toFixed(2) + '%' : '—') + '</b></div></div>' +
         '<div class="fd-prog"><i style="width:' + prog.toFixed(1) + '%"></i></div><div class="row between small muted"><span>' + (h.startDate ? C.fmtDate(h.startDate) : '—') + '</span><span>' + (f.matured ? 'matured' : (f.maturityDate ? f.daysLeft + ' days left' : '')) + '</span><span>' + (f.maturityDate ? C.fmtDate(f.maturityDate) : '—') + '</span></div>' +
         (miss.length ? '<div class="warn-t small mt">Add ' + esc(miss.join(', ')) + ' to calculate.</div>' : '') +
         (Math.abs(diff) >= 2 ? '<div class="small muted mt">Receipt says ' + C.fmtINR(+h.maturityAmount, 0) + ' (' + (diff > 0 ? '+' : '') + C.fmtINR(diff, 0) + ' vs calculated: bank day-count / compounding may differ)</div>' : '') +
         (inact ? '<div class="row wrap gap mt fd-acts"><span class="small muted grow">' + (h.fdStatus === 'renewed' ? 'Renewed' : 'Redeemed') + (h.closedDate ? ' on ' + C.fmtDate(h.closedDate) : '') + ' · not in net worth</span>' + (h.fdStatus === 'renewed' && !h.renewedTo ? '<button type="button" class="btn sm" data-fdact="renewadd" data-fid="' + esc(r.id) + '">+ Add renewed FD</button>' : '') + '<button type="button" class="btn sm ghost" data-fdact="reopen" data-fid="' + esc(r.id) + '">Mark active</button></div>'
-          : (f.matured ? '<div class="row wrap gap mt fd-acts"><span class="small muted grow">Matured on ' + C.fmtDate(f.maturityDate) + ': still counted in net worth at its maturity value (' + C.fmtINR(r.value, 0) + ') until you mark it redeemed or renewed.</span><button type="button" class="btn sm ghost" data-fdact="closed" data-fid="' + esc(r.id) + '">Redeemed (paid out)</button><button type="button" class="btn sm" data-fdact="renewed" data-fid="' + esc(r.id) + '">Renewed</button></div>' : '')) + '</div>';
+          : (f.matured ? fdAskHtml(h, f) : (h.maturityInstr ? '<div class="small muted mt">On maturity: ' + esc(fdInstrLabel(h.maturityInstr).toLowerCase()) + '</div>' : ''))) + fdLinksHtml(h) + '</div>';
     }
     var seenFd = {};
     list = list.filter(function (r) { if (seenFd[r.id]) return false; seenFd[r.id] = 1; return true; });
-    // 2.8.1: tree Person > Bank sub-account > FDs, each level with count and totals, tap to expand / collapse.
-    // Grouped by the stored folder's person and the FD's bank (normalised only for display: "UBI" = "Union Bank of India").
-    var tree = FdMatch.buildTree(list.map(function (r) {
-      var mm = member(r.memberId), pp = mm ? person(mm.personId) : null, f = r.m.fd || {}, p0 = +r.h.principal || 0;
-      return { id: r.id, r: r, personId: pp ? pp.id : (mm ? 'm:' + mm.id : ''), personName: pp ? pp.name : (mm ? mm.name : 'Unassigned'), bank: r.h.bank || FdMatch.folderBank(mm), principal: p0, value: r.value, maturity: f.maturity || p0, matured: !!f.matured };
-    }));
-    var tsum = function (g) { return '<span class="fd-tsum"><span>Principal <b>' + C.fmtShort(g.principal) + '</b></span><span>Today <b>' + C.fmtShort(g.value) + '</b></span><span>Maturity <b>' + C.fmtShort(g.maturity) + '</b></span></span>'; };
-    var nMat = function (items) { var n = items.filter(function (it) { return it.matured; }).length; return n ? ' <span class="badge warn">' + n + ' matured</span>' : ''; };
-    x += '<div class="fd-tree">' + tree.map(function (P) {
-      var pk = 'p:' + P.key, pOpen = !fdTreeShut[pk], allItems = [].concat.apply([], P.banks.map(function (b) { return b.items; }));
-      return '<div class="fd-tp' + (pOpen ? ' open' : '') + '"><button type="button" class="fd-tnode lvl1" data-fdt="' + esc(pk) + '"><span class="fd-tcaret">' + (pOpen ? '▾' : '▸') + '</span><span class="fd-tname">👤 ' + esc(P.name) + nMat(allItems) + '<small>' + P.count + ' FD' + (P.count === 1 ? '' : 's') + ' · ' + P.banks.length + ' bank' + (P.banks.length === 1 ? '' : 's') + '</small></span>' + tsum(P) + '</button>' +
-        (pOpen ? '<div class="fd-tkids">' + P.banks.map(function (B) {
-          var bk = 'b:' + P.key + '|' + B.key, bOpen = !fdTreeShut[bk];
-          return '<div class="fd-tb' + (bOpen ? ' open' : '') + '"><button type="button" class="fd-tnode lvl2" data-fdt="' + esc(bk) + '"><span class="fd-tcaret">' + (bOpen ? '▾' : '▸') + '</span><span class="fd-tname">🏦 ' + esc(B.name) + nMat(B.items) + '<small>' + B.count + ' FD' + (B.count === 1 ? '' : 's') + '</small></span>' + tsum(B) + '</button>' +
-            (bOpen ? '<div class="fd-grid">' + B.items.map(function (it) { return fdCard(it.r); }).join('') + '</div>' : '') + '</div>';
-        }).join('') + '</div>' : '') + '</div>';
-    }).join('') + '</div>';
-    if (matured.length) x += '<p class="hint mt">' + matured.length + ' matured FD' + (matured.length === 1 ? ' is' : 's are') + ' not redeemed yet and still counted in net worth. Mark each one <b>Redeemed</b> (paid out) or <b>Renewed</b> when the bank pays it.</p>';
+    // 2.19.17: a renewal is shown as a pair – the earlier FD on top (with its renewal: new rate and maturity), the
+    // renewed FD below it on a 10% darker background, so the two can be told apart
+    var rowById = {}; all0.forEach(function (r) { rowById[r.id] = r; });
+    var fdCard1 = fdCard;
+    fdCard = function (r) {
+      var h = r.h, o = h.renewedFrom && rowById[h.renewedFrom];
+      if (!o || !C.fdInactive(o.h)) return fdCard1(r);
+      return '<div class="fd-pair">' + fdCard1(o).replace('class="fd-card', 'class="fd-card fd-old') + '<div class="fd-pair-arrow small muted">↓ renewed ' + (h.startDate ? C.fmtDate(h.startDate) : '') + '</div>' + fdCard1(r).replace('class="fd-card', 'class="fd-card fd-renew') + '</div>';
+    };
+    // 2.8.2: Person > Bank groups (default) or one list by maturity
+    var grouped = S.settings.fdGroup !== 'list';
+    if (list.length) x += '<div class="seg fd-gseg mt"><button type="button" data-fdg="person" class="' + (grouped ? 'on' : '') + '">Person › Bank</button><button type="button" data-fdg="list" class="' + (grouped ? '' : 'on') + '">By maturity</button></div>';
+    if (grouped && list.length) {
+      var gr = FdGroup.group(list.map(function (r) { return { personId: (member(r.memberId) || {}).personId || '', bank: r.h.bank, bankShort: r.h.bankShort, value: r.value, r: r }; }), S.persons || []);
+      x += gr.map(function (g) {
+        var pn = g.person ? g.person.name : 'No person', col = (g.person && g.person.color) || '#999';
+        return '<details class="fdg-person" open><summary class="fdg-ph" style="border-left-color:' + esc(col) + '"><b>' + esc(pn) + '</b><span class="muted small">' + g.count + ' FD' + (g.count === 1 ? '' : 's') + ' · ' + g.banks.length + ' bank' + (g.banks.length === 1 ? '' : 's') + '</span><b class="fdg-tot">' + C.fmtINR(g.total, 0) + '</b></summary>' +
+          g.banks.map(function (b) {
+            return '<details class="fdg-bank" open><summary><span class="fdg-bn">🏦 ' + esc(b.bank) + '</span><span class="muted small">' + b.count + ' FD' + (b.count === 1 ? '' : 's') + '</span><b class="fdg-tot">' + C.fmtINR(b.total, 0) + '</b></summary><div class="fd-grid">' + b.items.map(function (it) { return fdCard(it.r); }).join('') + '</div></details>';
+          }).join('') + '</details>';
+      }).join('');
+    } else x += '<div class="fd-grid">' + list.map(fdCard).join('') + '</div>';
+    if (matured.length) x += '<p class="hint mt">' + matured.length + ' matured FD' + (matured.length === 1 ? ' is' : 's are') + ' still counted in net worth at maturity value. Answer <b>Renewed or redeemed?</b> on each: <i>Mark redeemed</i> = paid out (then it leaves net worth); <i>Renewed</i> marks it renewed and opens <i>Add renewed FD</i>, where you can scan the renewal advice.</p>';
     if (closed.length) {
       var cv = closed.reduce(function (sm, r) { return sm + fdMaturityValue(r.h); }, 0);
       x += ' <button class="btn ghost sm mt" data-act="fdclosed">' + (fdShowClosed ? 'Hide' : 'Show') + ' redeemed / renewed (' + closed.length + ')</button>';
@@ -5452,7 +7843,7 @@
     if (live.length) {
       var byY = {}; live.forEach(function (r) { if (r.m.fd && r.m.fd.maturityDate) { var y = r.m.fd.maturityDate.getFullYear(); byY[y] = (byY[y] || 0) + r.m.fd.maturity; } });
       x += '<div class="card"><h3>Maturity ladder <span class="muted small">maturity value by year</span></h3>' + barsHtml(Object.keys(byY).sort().map(function (y) { return { label: y, value: byY[y], color: 'var(--accent)' }; })) + '</div>';
-      var bank = {}; live.forEach(function (r) { var k = FdMatch.bankName(r.h.bank) || 'Unknown'; bank[k] = (bank[k] || 0) + r.value; });
+      var bank = {}; live.forEach(function (r) { var k = r.h.bankShort || FdGroup.bankShort(r.h.bank) || 'Unknown'; bank[k] = (bank[k] || 0) + r.value; });
       var bi = Object.keys(bank).map(function (k, i) { return { label: k, value: bank[k], color: Charts.PALETTE[i % Charts.PALETTE.length] }; }).sort(function (a, b) { return b.value - a.value; });
       x += '<div class="card"><h3>By bank</h3><div class="donut-wrap"><canvas id="fdBank"></canvas>' + legend(bi) + '</div></div>';
     }
@@ -5463,25 +7854,154 @@
     $$('[data-act="addfd"]', el).forEach(function (n) { n.onclick = function () { openForm('fd'); }; });
     $$('[data-act="fdmat"]', el).forEach(function (n) { n.onclick = function () { fdShowMatured = !fdShowMatured; render(true); }; });
     $$('[data-act="fdclosed"]', el).forEach(function (n) { n.onclick = function () { fdShowClosed = !fdShowClosed; render(true); }; });
-    $$('[data-fdt]', el).forEach(function (n) { n.onclick = function (e) { e.stopPropagation(); var k = n.getAttribute('data-fdt'); if (fdTreeShut[k]) delete fdTreeShut[k]; else fdTreeShut[k] = 1; try { localStorage.setItem('fp_fdTreeShut', JSON.stringify(fdTreeShut)); } catch (er) { } render(true); }; });
-    $$('[data-fdact]', el).forEach(function (b) {
-      b.onclick = function (e) {
-        e.stopPropagation();
-        var a = b.getAttribute('data-fdact'), id = b.getAttribute('data-fid');
-        if (a === 'closed') setFdStatus(id, 'closed');
-        else if (a === 'renewed') { setFdStatus(id, 'renewed'); openRenewedFd(id); }
-        else if (a === 'renewadd') openRenewedFd(id);
-        else if (a === 'reopen') setFdStatus(id, '');
-      };
-    });
+    $$('[data-fdg]', el).forEach(function (b) { b.onclick = function () { S.settings.fdGroup = b.getAttribute('data-fdg'); save(); render(true); }; });
+    bindFdActs(el);
   }
 
-  // ---------------- stock-market hero banner (Home only; bundled SVG, no hotlink) ----------------
-  function heroBannerHtml() {
-    var d = new Date(), open = C.isMarketOpen();
-    return '<div class="mkt-hero span2" role="img" aria-label="Stock market chart illustration"><img src="img/market-hero.svg" alt="" class="mkt-hero-img" width="1200" height="360">' +
-      '<div class="mkt-hero-txt"><div class="mh-name">Dugar Portfolio</div><div class="mh-sub">Dugar Family Portfolio</div><div class="mh-meta"><span class="mh-dot' + (open ? ' on' : '') + '"></span>' + (open ? 'Market open' : 'Market closed') + ' · ' + esc(d.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' })) + '</div></div></div>';
+  // ---------------- stock-market hero banner (Home only) ----------------
+  // 2.19.3: the background is the real Nifty 50 chart of the latest session (Yahoo 5-min, range 5d so a closed day /
+  // holiday shows the last session); img/market-hero.svg stays underneath as the fallback until data arrives (or if it
+  // never does). Right: Nifty level + day change. Bottom: gold ticker (Nifty, Sensex, gold, silver). Fetching runs in the
+  // background with its own backoff and never re-renders the screen: only the hero's own nodes are updated.
+  var HERO = { busy: false, fails: 0, nextTry: 0, timer: null };
+  var HERO_TICK = [['^NSEI', 'NIFTY 50', 0], ['^BSESN', 'SENSEX', 0], ['IN:GOLD', 'GOLD ₹/10g', 1], ['IN:SILVER', 'SILVER ₹/kg', 1]];
+  function heroData() { return CACHE.hero || {}; }
+  function heroReduced() { try { return window.matchMedia('(prefers-reduced-motion: reduce)').matches || document.documentElement.getAttribute('data-theme') === 'access'; } catch (e) { return false; } }
+  function heroTickQuote(sym) {
+    var hd = heroData()[sym];
+    var mq = window.Market && window.Market.state ? window.Market.state().Q[sym] : null;
+    if (hd && isFinite(hd.price) && (!mq || !(mq.time > hd.time + 60000) || /^IN:/.test(sym))) return { price: hd.price, chg: hd.chg, pct: hd.pct };
+    if (mq && isFinite(mq.price)) {
+      // live-bar quote: for indices its change uses Yahoo's 1-day previous close, so take only the price when a session close is known
+      if (hd && isFinite(hd.prevClose) && !/^IN:/.test(sym)) return { price: mq.price, prev: hd.day === HeroChart.istKey(mq.time || Date.now()) ? hd.prevClose : NaN };
+      return { price: mq.price, prev: mq.prev, chg: mq.chg, pct: mq.pct, approx: !!mq.approx };
+    }
+    return null;
   }
+  // 2.19.5: the gold ticker strip is gone; its four quotes now sit on a gold 3D cube (one face each) on the right
+  function heroFaceInner(t) {
+    var it = HeroChart.tickerItem(t[1], heroTickQuote(t[0]), { rupee: !!t[2], dp: t[2] ? 0 : 2 });
+    var arrow = it.dir > 0 ? '▲ ' : it.dir < 0 ? '▼ ' : '';
+    return { cls: it.dir > 0 ? 'up' : it.dir < 0 ? 'dn' : '', price: it.price, chg: it.chg ? arrow + it.chg.replace(/^[+−]/, '') + (it.pct ? ' (' + it.pct + ')' : '') : '', short: it.pct ? arrow + it.pct : (it.chg ? arrow + it.chg : '') };
+  }
+  function heroCubeHtml() {
+    var s = heroData()['^NSEI'], open = C.isMarketOpen();
+    var sess = s ? HeroChart.sessionLabel(s, open && s.day === HeroChart.istKey(Date.now())) : (HERO.fails ? 'Chart unavailable' : 'Loading…');
+    var faces = HERO_TICK.map(function (t, i) {
+      var f = heroFaceInner(t);
+      return '<button type="button" class="mc-face mc-f' + i + (i === 0 ? ' on' : '') + '" data-cf="' + esc(t[0]) + '" data-ci="' + i + '" aria-label="Open ' + esc(t[1]) + ' quote"' + (i ? ' tabindex="-1" aria-hidden="true"' : '') + '>' +
+        '<small class="mq-n">' + esc(t[1]) + '</small><b class="mq-p">' + esc(f.price) + '</b><span class="mq-c ' + f.cls + '"><span class="mq-full">' + esc(f.chg) + '</span><span class="mq-short">' + esc(f.short) + '</span></span>' + (i === 0 ? '<small class="mq-t">' + esc(sess) + '</small>' : '') + '</button>';
+    }).join('');
+    return '<div class="mh-cubebox" role="group" aria-label="Nifty 50, Sensex, gold and silver"><div class="mh-cube" style="--n:0">' + faces + '</div><div class="mc-dots" aria-hidden="true">' + HERO_TICK.map(function (t, i) { return '<i class="' + (i === 0 ? 'on' : '') + '"></i>'; }).join('') + '</div></div>';
+  }
+  function heroChartSvg() {
+    var s = heroData()['^NSEI'], p = s && s.points ? HeroChart.chartPaths(s, 1000, 300, 26, 34) : null;
+    if (!p) return '';
+    return '<svg class="mh-chart ' + (p.up ? 'up' : 'dn') + '" viewBox="0 0 1000 300" preserveAspectRatio="none" aria-hidden="true" focusable="false"><defs><linearGradient id="mhFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="currentColor" stop-opacity=".42"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs>' +
+      (isFinite(p.prevY) ? '<line class="mh-prev" x1="0" x2="1000" y1="' + p.prevY + '" y2="' + p.prevY + '"/>' : '') +
+      '<path class="mh-area" d="' + p.area + '" fill="url(#mhFill)"/><path class="mh-line" d="' + p.line + '"/></svg>';
+  }
+  function heroStatusHtml() {
+    var d = new Date(), open = C.isMarketOpen();
+    return '<span class="mh-dot' + (open ? ' on' : '') + '"></span>' + esc(HeroChart.statusLine(Date.now(), open, window.Holidays)) + ' · ' + esc(d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' }));
+  }
+  function heroBannerHtml() {
+    var chart = heroChartSvg();
+    setTimeout(heroKick, 0);
+    return '<div class="mkt-hero span2' + (chart ? ' has-chart' : '') + '" id="mktHero"><img src="img/market-hero.svg" alt="" class="mkt-hero-img" width="1200" height="360"><div class="mh-chartbox">' + chart + '</div>' +
+      '<div class="mh-body"><div class="mkt-hero-txt"><div class="mh-name"><span class="mh-gold">' + esc(APP_NAME) + '</span></div><div class="mh-sub">' + APP_FAMILY + '</div><div class="mh-meta">' + heroStatusHtml() + '</div></div>' +
+      heroCubeHtml() + '</div></div>';
+  }
+  // repaint only the hero's own nodes (no screen re-render)
+  function heroPaint() {
+    var el = $('#mktHero'); if (!el) return;
+    var chart = heroChartSvg(), box = $('.mh-chartbox', el);
+    if (box && chart && box.innerHTML !== chart) box.innerHTML = chart;
+    el.classList.toggle('has-chart', !!chart);
+    var m = $('.mh-meta', el); if (m) m.innerHTML = heroStatusHtml();
+    // update each cube face in place (text only, no re-render, rotation keeps running)
+    HERO_TICK.forEach(function (t) {
+      var f = heroFaceInner(t);
+      $$('[data-cf="' + t[0] + '"]', el).forEach(function (n) {
+        var p = $('.mq-p', n), c = $('.mq-c', n), cf = $('.mq-full', n), cs = $('.mq-short', n);
+        if (p && p.textContent !== f.price) p.textContent = f.price;
+        if (cf && cf.textContent !== f.chg) cf.textContent = f.chg;
+        if (cs && cs.textContent !== f.short) cs.textContent = f.short;
+        if (c) { c.classList.toggle('up', f.cls === 'up'); c.classList.toggle('dn', f.cls === 'dn'); }
+      });
+    });
+    var st = $('.mc-f0 .mq-t', el), s0 = heroData()['^NSEI'];
+    if (st) st.textContent = s0 ? HeroChart.sessionLabel(s0, C.isMarketOpen() && s0.day === HeroChart.istKey(Date.now())) : (HERO.fails ? 'Chart unavailable' : 'Loading…');
+  }
+  // 2.19.5: gold cube - turns to the next face every 3.5 s; pauses on hover / touch / keyboard focus / hidden tab.
+  // Reduced motion or High Contrast: no turning, the four faces sit as a 2 x 2 grid (all tappable).
+  var HERO_CUBE_MS = 3500;
+  function heroBind(el) {
+    if (el.getAttribute('data-hb')) return; el.setAttribute('data-hb', '1');
+    var box = $('.mh-cubebox', el), cube = box && $('.mh-cube', box); if (!cube) return;
+    var faces = $$('.mc-face', cube), dots = $$('.mc-dots i', box), n = 0, hold = 0, rel = null, tm = null;
+    // one handler on the box: 3D hit-testing can land on the box instead of the turning face, so a tap anywhere on the
+    // cube opens the face in front (in the 2 x 2 grid, the face tapped); Enter / Space on a face bubbles here too
+    box.addEventListener('click', function (e) {
+      var f = e.target && e.target.closest ? e.target.closest('.mc-face') : null;
+      if (!f || (!box.classList.contains('static') && !f.classList.contains('on'))) f = box.classList.contains('static') ? null : $('.mc-face.on', cube);
+      var t = f ? HERO_TICK[+f.getAttribute('data-ci')] : null;
+      if (t && window.Market) window.Market.openQuote(t[0], t[1].replace(/ ₹.*$/, ''));
+    });
+    var still = function () { return heroReduced(); };
+    var show = function () {
+      var i = ((n % 4) + 4) % 4, st = still();
+      box.classList.toggle('static', st);
+      cube.style.setProperty('--n', st ? 0 : n);
+      faces.forEach(function (f, k) {
+        var on = st || k === i; f.classList.toggle('on', k === i);
+        if (on) { f.removeAttribute('tabindex'); f.removeAttribute('aria-hidden'); } else { f.setAttribute('tabindex', '-1'); f.setAttribute('aria-hidden', 'true'); }
+      });
+      dots.forEach(function (d, k) { d.classList.toggle('on', k === i); });
+    };
+    var tick = function () {
+      if (!box.isConnected) { clearInterval(tm); return; }
+      if (hold || document.hidden || still()) { show(); return; }
+      n++; show();
+    };
+    var on = function () { clearTimeout(rel); hold = 1; box.classList.add('hold'); };
+    var off = function (ms) { clearTimeout(rel); rel = setTimeout(function () { hold = 0; box.classList.remove('hold'); }, ms || 0); };
+    box.addEventListener('mouseenter', on); box.addEventListener('mouseleave', function () { off(0); });
+    box.addEventListener('touchstart', on, { passive: true });
+    box.addEventListener('touchend', function () { off(2500); }); box.addEventListener('touchcancel', function () { off(2500); });
+    box.addEventListener('focusin', on); box.addEventListener('focusout', function () { off(0); });
+    show(); tm = setInterval(tick, HERO_CUBE_MS);
+  }
+  function heroSchedule(ms) { clearTimeout(HERO.timer); HERO.timer = setTimeout(heroKick, Math.max(1000, ms)); }
+  function heroKick() {
+    var el = $('#mktHero'); if (!el) return;
+    heroBind(el); heroPaint();
+    if (HERO.busy || document.hidden) return;
+    var now = Date.now(), open = C.isMarketOpen(), hd = heroData(), at = hd.at || 0;
+    if (now < HERO.nextTry) return heroSchedule(HERO.nextTry - now);
+    var fresh = hd['^NSEI'] && now - at < (open ? 90000 : 15 * 60000) && !(open && hd['^NSEI'].day !== HeroChart.istKey(now));
+    if (fresh) return heroSchedule((open ? 90000 : 15 * 60000) - (now - at));
+    HERO.busy = true;
+    var got = {};
+    var one = function (sym) {
+      return yahoo('/v8/finance/chart/' + encodeURIComponent(sym) + '?range=5d&interval=5m').then(function (t) { got[sym] = HeroChart.parseSession(t); }, function () { });
+    };
+    // one after the other: keeps the free relay's per-minute budget for the rest of the app
+    one('^NSEI').then(function () { return one('^BSESN'); }).then(function () {
+      HERO.busy = false;
+      if (got['^NSEI'] || got['^BSESN']) {
+        var h = Object.assign({}, CACHE.hero || {}, got, { at: Date.now() });
+        if (h['^BSESN']) { h['^BSESN'] = Object.assign({}, h['^BSESN']); delete h['^BSESN'].points; } // only the Nifty chart is drawn
+        CACHE.hero = h; saveCache(); HERO.fails = 0; HERO.nextTry = 0;
+      } else {
+        HERO.fails++; HERO.nextTry = Date.now() + Math.min(15 * 60000, 30000 * Math.pow(2, Math.min(HERO.fails - 1, 5))); // 30 s, 1, 2, 4, 8, 15 min
+      }
+      heroPaint();
+      heroSchedule(HERO.nextTry ? HERO.nextTry - Date.now() : (C.isMarketOpen() ? 90000 : 15 * 60000));
+    });
+  }
+  document.addEventListener('market:paint', function () { if ($('#mktHero')) heroPaint(); });
+  document.addEventListener('visibilitychange', function () { if (!document.hidden && $('#mktHero')) heroKick(); });
 
   // ---------------- PAN / Aadhaar: extract, review and edit before saving ----------------
   function cleanOcrLine(l) { return String(l || '').replace(/[|\\_~`"“”‘’<>{}\[\]]/g, ' ').replace(/\s{2,}/g, ' ').trim(); }
@@ -5574,37 +8094,153 @@
     }, '', { size: 'form' });
   }
 
-  // ================= 2.7.9: Themes section (Menu › Themes and the top of Settings) =================
-  var THEME_KITS = [['auto', 'Default', 'Classic look, light or dark with your phone'], ['mint', 'Mint', 'Light fintech: mint-to-teal cards, charcoal top bar'], ['navy', 'Midnight', 'Navy side menu, green cards, orange chips'], ['atom', 'Atom', 'Charcoal top, white rounded cards, mint-to-teal buttons'], ['gadget', 'Gadget', 'Navy panels, green buttons, orange & purple icon chips']];
+  // ================= Themes screen (opened from Settings) =================
+  var THEME_KITS = [['auto', 'Default', 'Classic look, light or dark with your phone'], ['mint', 'Mint', 'Light fintech: mint-to-teal cards, charcoal top bar'], ['navy', 'Midnight', 'Navy side menu, green cards, orange chips'], ['atom', 'Atom', 'Charcoal top, white rounded cards, mint-to-teal buttons'], ['gadget', 'Gadget', 'Navy panels, green buttons, orange & purple icon chips'], ['aurora', 'Aurora Glass', 'Deep blue glass, cyan-violet accents and rounded controls'], ['carbon', 'Carbon Lime', 'Dark minimal shell with lime highlights and geometric type'], ['blossom', 'Blossom', 'Soft pink paper cards, coral actions and Poppins type'], ['cobalt', 'Cobalt Paper', 'Clean blue editorial cards, cyan accents and Montserrat type'], ['harbor', 'Harbor', 'Green and blue, rounded cards and Poppins type (restored)'],
+    ['ledger', 'Ledger Paper', 'Cream paper, serif type, ink rules: an old-school ledger'], ['terminal', 'Terminal', 'Green phosphor on black, monospace, blinking cursor'],
+    ['royal', 'Royal Gold', 'Deep navy, gold hairlines, elegant serif headings'], ['sakura', 'Sakura Pop', 'Pastel pink, round and bouncy, friendly type'], ['cyber', 'Cyber Edge', 'Neon yellow and cyan, cut corners, condensed caps'],
+    ['nordic', 'Nordic Frost', 'Calm frosty blues, quiet shadows, easy on the eyes'], ['solar', 'Solar Flare', 'Bold orange, thick outlines, hard shadows that press in'],
+    ['saffron', 'Saffron Ivory', 'Warm ivory, saffron + maroon, Hindi-friendly Mukta type'], ['slate', 'Monsoon Slate', 'Flat dark blue-grey, teal + amber, easy night reading'], ['access', 'High Contrast', 'Black / white / yellow, big type, thick outlines, no animation']];
   function themesPickerHtml() {
     var cur = S.settings.theme || 'auto';
     return '<div class="thp-grid">' + THEME_KITS.map(function (k) {
       return '<button type="button" class="thp thp-' + (k[0] === 'auto' ? 'default' : k[0]) + (cur === k[0] ? ' on' : '') + '" data-thk="' + k[0] + '" aria-pressed="' + (cur === k[0]) + '"><span class="thp-m"><i class="h"></i><i class="c"></i><i class="l1"></i><i class="l2"></i><i class="s"></i></span><b>' + esc(k[1]) + (cur === k[0] ? ' ✓' : '') + '</b><small>' + esc(k[2]) + '</small></button>';
     }).join('') + '</div>';
   }
-  function bindThemesPicker(root, after) {
-    $$('[data-thk]', root).forEach(function (b) { b.onclick = function () { S.settings.theme = b.getAttribute('data-thk'); save(); applyTheme(); toast(themeInfo(S.settings.theme)[0] === 'auto' ? 'Default theme' : themeInfo(S.settings.theme)[1] + ' theme'); if (after) after(); }; });
+  function themeSummary() {
+    var T = window.ThemeOpts, st = S.settings;
+    var f = T ? T.find(T.FONTS, st.font || '')[1] : '';
+    return themeInfo(st.theme)[1] + ' · ' + layoutInfo(st.layout)[1] + ' layout · ' + menuLayoutInfo(menuLayout())[1] + (f && st.font ? ' · ' + f : '');
   }
-  // 2.8.0: Themes is its own screen (side menu, bottom bar, quick tile, top of Settings); openThemes() goes there
-  function openThemes() { while (sheetStack.length) closeTop(); if (drawerIsOverlay()) closeDrawer(); setTab('themes'); }
-  function renderThemesTab(el) {
-    var cur = S.settings.theme || 'auto', ti = themeInfo(cur), sw = ti[4];
-    var x = '<div class="themes-page">';
-    x += '<div class="card"><div class="th-now"><span class="th-sw" style="background:linear-gradient(135deg,' + sw[1] + ',' + sw[2] + ')"></span><div class="grow"><small class="muted">Theme now</small><div style="font-weight:800;font-size:17px">' + esc(cur === 'auto' ? 'Default' : ti[1]) + '</div></div><button type="button" class="btn sm ghost" id="thLayout">Layout…</button></div>' +
-      '<p class="hint" style="margin-bottom:0">Tap a theme: it changes the background, cards, fonts, buttons, icons, the top bar, the side menu and the bottom bar at once. Saved on this device. <b>New in 2.8.0:</b> Atom and Gadget.</p></div>';
-    x += '<div class="card"><h3>Theme kits</h3>' + themesPickerHtml() + '</div>';
-    x += '<div class="card"><h3>More colour themes</h3><div class="theme-grid" id="thAll">' + THEMES.filter(function (t) { return !THEME_KITS.some(function (k) { return k[0] === t[0]; }); }).map(function (t) {
+  // ================= 2.13.0: Settings > Theme: every appearance option on one page =================
+  // Sections: colour theme kits + all colour themes, grid / layout, navigation (phone + laptop sidebar), font,
+  // background pattern, card style + corners, data style. Each tap changes one setting, applies it through CSS
+  // attributes / classes and marks the choice in place: no whole-screen re-render and no Drive upload per tap.
+  var TP_SECS = [['colour', 'Colour'], ['layout', 'Grid / layout'], ['nav', 'Navigation'], ['font', 'Font'], ['pattern', 'Pattern'], ['style', 'Style']];
+  function tpOpt(key, v, cur, inner, extra) {
+    var on = (cur || '') === (v || '');
+    return '<button type="button" class="tp-opt' + (extra ? ' ' + extra : '') + (on ? ' on' : '') + '" data-tp="' + key + '" data-v="' + esc(v) + '" aria-pressed="' + on + '">' + inner + '</button>';
+  }
+  function themesPageHtml() {
+    var T = window.ThemeOpts, st = S.settings, cur = st.theme || 'auto', ti = themeInfo(cur), sw = ti[4], x = '';
+    x += '<div class="card"><div class="th-now"><span class="th-sw" style="background:linear-gradient(135deg,' + sw[1] + ',' + sw[2] + ')"></span><div class="grow"><small class="muted">Theme now</small><div style="font-weight:800;font-size:17px" id="tpNow">' + esc(cur === 'auto' ? 'Default' : ti[1]) + '</div></div><button type="button" class="btn sm ghost" id="tpReset">Reset extras</button></div>' +
+      '<p class="hint" style="margin-bottom:0">Everything about the look is here: colour theme, grid / layout, navigation menu, font, background pattern and card style. Tap to apply; it is saved on this device. <b>New in 2.13.0:</b> laptop sidebar, 8 navigation styles, 13 fonts, patterns, card styles and the Harbor theme is back.</p></div>';
+    x += '<div class="tp-jump" role="navigation" aria-label="Theme sections">' + TP_SECS.map(function (s) { return '<button type="button" data-tpjump="' + s[0] + '">' + esc(s[1]) + '</button>'; }).join('') + '</div>';
+    // colour
+    x += '<div class="card tp-sec" id="tp-colour"><h3>🎨 Colour theme kits <small>full looks: colours, fonts, buttons and menus</small></h3>' + themesPickerHtml() + '</div>';
+    x += '<div class="card tp-sec"><h3>All colour themes</h3><div class="theme-grid" id="thAll">' + THEMES.map(function (t) {
       var w = t[4];
       return '<button type="button" data-v="' + t[0] + '" class="theme-opt' + (cur === t[0] ? ' on' : '') + '"><span class="th-prev" style="background:' + w[0] + '"><i style="background:linear-gradient(135deg,' + w[1] + ',' + w[2] + ')"></i></span><span>' + esc(t[1]) + '</span></button>';
-    }).join('') + '</div></div></div>';
-    el.innerHTML = x;
-    bindThemesPicker(el, function () { render(true); });
-    $$('#thAll [data-v]', el).forEach(function (b) { b.onclick = function () { S.settings.theme = b.getAttribute('data-v'); save(); applyTheme(); toast(themeInfo(S.settings.theme)[1] + ' theme'); render(true); }; });
-    $('#thLayout', el).onclick = function () { openAppearance(); };
+    }).join('') + '</div><div class="hint">“Classic” follows your phone’s light or dark appearance.</div></div>';
+    // grid / layout
+    x += '<div class="card tp-sec" id="tp-layout"><h3>▦ Grid / layout <small>how screens are arranged</small></h3><div class="layout-pick">' + LAYOUTS.map(function (l) {
+      return '<button type="button" data-tp="layout" data-v="' + l[0] + '" class="opt-card layout-opt' + (layoutName() === l[0] ? ' on' : '') + '" aria-pressed="' + (layoutName() === l[0]) + '"><span class="lo-prev lo-' + l[0] + '"><i></i><i></i><i></i><i></i></span><b>' + esc(l[1]) + '</b><small>' + esc(l[2]) + '</small></button>';
+    }).join('') + '</div></div>';
+    // navigation
+    var nav = menuLayout();
+    x += '<div class="card tp-sec" id="tp-nav"><h3>☰ Navigation menu <small>phone and tablet</small></h3><div class="nav-layout-pick">' + MENU_LAYOUTS.map(function (l) {
+      return '<button type="button" data-tp="menuLayout" data-v="' + l[0] + '" class="opt-card nav-layout-opt' + (nav === l[0] ? ' on' : '') + '" aria-pressed="' + (nav === l[0]) + '"><span class="nav-layout-preview nav-prev-' + l[0] + '"><i></i><i></i><i></i></span><b>' + esc(l[1]) + '</b><small>' + esc(l[2]) + '</small></button>';
+    }).join('') + '</div>' + menuColorPickerHtml() + menuIconColorPickerHtml();
+    if (T) {
+      var sb = T.appearance(st).sidebar, tone = st.sideTone || '';
+      x += '<div class="section-title">Laptop / desktop sidebar</div><div class="tp-row">' + T.SIDEBARS.map(function (o) {
+        return tpOpt('sidebar', o[0], sb, '<span class="tp-side' + (o[0] === 'rail' ? ' rail' : '') + '"><i></i></span><b>' + esc(o[1]) + '</b><small>' + esc(o[2]) + '</small>');
+      }).join('') + '</div><div class="section-title">Side menu colour</div><div class="tp-row">' + T.SIDE_TONES.map(function (o) {
+        return tpOpt('sideTone', o[0], tone, '<span class="tp-side' + (o[0] ? ' t-' + o[0] : '') + '"><i></i></span><b>' + esc(o[1]) + '</b>');
+      }).join('') + '</div><div class="hint">On a laptop or desktop (wide window) the menu is always a full-height left sidebar; the styles above are for phones and tablets.</div>';
+    }
+    x += '</div>';
+    if (T) {
+      x += '<div class="card tp-sec" id="tp-font"><h3>Aa Font <small>' + (T.FONTS.length - 1) + ' fonts, all work offline</small></h3><div class="tp-grid">' + T.FONTS.map(function (f) {
+        var ff = f[3] ? ' style="font-family:' + esc(f[3]) + '"' : '';
+        return tpOpt('font', f[0], st.font || '', '<span class="tp-aa"' + ff + '>Aa</span><span class="tp-num"' + ff + '>₹1,23,456.78</span>' + (/Devanagari/.test(f[3] || '') ? '<span class="tp-num" lang="hi"' + ff + '>दुगड़ परिवार</span>' : '') + '<b' + ff + '>' + esc(f[1]) + '</b><small>' + esc(f[2]) + '</small>', 'tp-font');
+      }).join('') + '</div></div>';
+      x += '<div class="card tp-sec" id="tp-pattern"><h3>░ Background pattern</h3><div class="tp-grid">' + T.PATTERNS.map(function (o) {
+        return tpOpt('pattern', o[0], st.pattern || '', '<span class="tp-pv tp-pat-' + o[0] + '"></span><b>' + esc(o[1]) + '</b><small>' + esc(o[2]) + '</small>');
+      }).join('') + '</div></div>';
+      x += '<div class="card tp-sec" id="tp-style"><h3>◧ Card style</h3><div class="tp-grid">' + T.STYLES.map(function (o) {
+        return tpOpt('cardStyle', o[0], st.cardStyle || '', '<span class="tp-pv tp-sty-' + o[0] + '"><i class="tp-card"></i></span><b>' + esc(o[1]) + '</b><small>' + esc(o[2]) + '</small>');
+      }).join('') + '</div><div class="section-title">Corners</div><div class="tp-row">' + T.CORNERS.map(function (o) {
+        return tpOpt('corners', o[0], st.corners || '', '<span class="tp-pv tp-cor-' + o[0] + '"><i class="tp-card"></i></span><b>' + esc(o[1]) + '</b>');
+      }).join('') + '</div>';
+      var ds = st.dataStyle === 'column' ? 'column' : 'heat';
+      x += '<div class="section-title">Data style (whole app)</div><div class="style-pick"><button type="button" data-tp="dataStyle" data-v="heat" class="opt-card ds-opt' + (ds === 'heat' ? ' on' : '') + '"><span class="ds-prev ds-heat"><i></i><i></i><i></i><i></i><i></i></span><b>🔥 Heat</b><small>Heatmap tiles and cells coloured by % change</small></button><button type="button" data-tp="dataStyle" data-v="column" class="opt-card ds-opt' + (ds === 'column' ? ' on' : '') + '"><span class="ds-prev ds-col"><i></i><i></i><i></i><i></i><i></i></span><b>📊 Column</b><small>Column / bar charts and plain columnar tables</small></button></div></div>';
+    }
+    return '<div class="themes-page">' + x + '</div>';
+  }
+  // mark the chosen option inside one group without rebuilding the page
+  function tpMark(root, key, v) {
+    $$('[data-tp="' + key + '"]', root).forEach(function (b) { var on = b.getAttribute('data-v') === v; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); });
+  }
+  function setThemeChoice(v, root) {
+    S.settings.theme = v; saveUi(); applyTheme();
+    if (root) {
+      $$('#thAll [data-v]', root).forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-v') === v); });
+      $$('[data-thk]', root).forEach(function (b) { var on = b.getAttribute('data-thk') === v; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); var t = $('b', b); if (t) t.textContent = t.textContent.replace(/ ✓$/, '') + (on ? ' ✓' : ''); });
+      var ti = themeInfo(v), now = $('#tpNow', root); if (now) now.textContent = v === 'auto' ? 'Default' : ti[1];
+      var swEl = $('.th-sw', root); if (swEl) swEl.style.background = 'linear-gradient(135deg,' + ti[4][1] + ',' + ti[4][2] + ')';
+    }
+    toast((v === 'auto' ? 'Default' : themeInfo(v)[1]) + ' theme');
+  }
+  function bindThemesPicker(root) {
+    $$('[data-thk]', root).forEach(function (b) { b.onclick = function () { setThemeChoice(b.getAttribute('data-thk'), root); }; });
+  }
+  function menuColorPickerHtml() {
+    var cur = menuColorMode(), color = menuCustomColor();
+    return '<div class="section-title">Menu colour</div><div class="tp-row">' +
+      tpOpt('menuColor', 'default', cur, '<span class="tp-side"><i></i></span><b>Default</b><small>Follow the selected theme</small>') +
+      tpOpt('menuColor', 'light', cur, '<span class="tp-side t-light"><i></i></span><b>Light</b><small>Light menus and navigation</small>') +
+      tpOpt('menuColor', 'dark', cur, '<span class="tp-side t-dark"><i></i></span><b>Dark</b><small>Menus, sidebar and tab bar only</small>') +
+      '<label class="tp-opt tp-color-custom' + (cur === 'custom' ? ' on' : '') + '"><span class="tp-side"><i style="background:' + color + '"></i></span><b>Custom</b><small>Choose any menu colour</small><input id="tpMenuCustomColor" type="color" value="' + color + '" aria-label="Choose a custom menu colour"></label>' +
+      '</div>';
+  }
+  function menuIconColorPickerHtml() {
+    var cur = menuIconColorMode();
+    return '<div class="section-title">Menu icon colour</div><div class="tp-row">' +
+      tpOpt('menuIconColor', 'default', cur, '<span class="tp-icon-preview"><i>⌂</i><i>↗</i><i>⚙</i></span><b>As-is</b><small>Keep current icon styling</small>') +
+      tpOpt('menuIconColor', 'theme', cur, '<span class="tp-icon-preview theme-icons"><i>⌂</i><i>↗</i><i>⚙</i></span><b>Theme-based</b><small>Use the selected theme colour</small>') +
+      tpOpt('menuIconColor', 'colorful', cur, '<span class="tp-icon-preview colorful-icons"><i>⌂</i><i>↗</i><i>⚙</i></span><b>Coloured</b><small>Give menu icons distinct colours</small>') +
+      '</div>';
+  }
+  function renderThemesTab(el) {
+    el.innerHTML = themesPageHtml();
+    bindThemesPicker(el);
+    $$('#thAll [data-v]', el).forEach(function (b) { b.onclick = function () { setThemeChoice(b.getAttribute('data-v'), el); }; });
+    $$('[data-tpjump]', el).forEach(function (b) { b.onclick = function () { var t = $('#tp-' + b.getAttribute('data-tpjump'), el); if (t) t.scrollIntoView({ behavior: 'smooth', block: 'start' }); }; });
+    $$('[data-tp]', el).forEach(function (b) {
+      b.onclick = function () {
+        var k = b.getAttribute('data-tp'), v = b.getAttribute('data-v');
+        S.settings[k] = v; saveUi(); tpMark(el, k, v);
+        if (k === 'layout') { applyLayout(); toast(layoutInfo(v)[1] + ' layout'); }
+        else if (k === 'menuLayout') { applyMenuLayout(); toast(menuLayoutInfo(v)[1] + ' navigation'); }
+        else if (k === 'menuColor') {
+          var customOption = $('.tp-color-custom', el); if (customOption) customOption.classList.toggle('on', v === 'custom');
+          applyTheme(); writeUiHint(); toast(v === 'default' ? 'Menu colour follows theme' : v.charAt(0).toUpperCase() + v.slice(1) + ' menu colour');
+        }
+        else if (k === 'menuIconColor') { applyTheme(); writeUiHint(); toast(v === 'default' ? 'Menu icons keep their current styling' : v === 'theme' ? 'Menu icons use the theme colour' : 'Menu icons use distinct colours'); }
+        else if (k === 'dataStyle') { styleOverride = {}; applyDataStyle(); toast((v === 'column' ? 'Column' : 'Heat') + ' style everywhere'); }
+        else { applyAppearance(); writeUiHint(); if (k === 'sidebar') setTimeout(measureBottomNav, 60); }
+      };
+    });
+    var menuColorInput = $('#tpMenuCustomColor', el);
+    if (menuColorInput) menuColorInput.onclick = function () {
+      S.settings.menuColor = 'custom'; S.settings.menuCustomColor = menuColorInput.value;
+      saveUi(); applyTheme(); writeUiHint(); tpMark(el, 'menuColor', 'custom');
+      var customOption = $('.tp-color-custom', el); if (customOption) customOption.classList.add('on');
+    };
+    if (menuColorInput) menuColorInput.oninput = function () {
+      S.settings.menuColor = 'custom'; S.settings.menuCustomColor = menuColorInput.value;
+      saveUi(); applyTheme(); writeUiHint(); tpMark(el, 'menuColor', 'custom');
+      var customOption = $('.tp-color-custom', el); if (customOption) customOption.classList.add('on');
+      var preview = $('.tp-color-custom .tp-side i', el); if (preview) preview.style.background = menuColorInput.value;
+    };
+    $('#tpReset', el).onclick = function () {
+      ['font', 'pattern', 'cardStyle', 'corners', 'sideTone'].forEach(function (k) { delete S.settings[k]; });
+      saveUi(); applyAppearance(); writeUiHint(); renderThemesTab(el); toast('Font, pattern and card style follow the theme again');
+    };
   }
 
   // ================= 2.8.0: "+" button on every screen with a small chooser =================
-  var FAB_ITEMS = [['stock', '📈', 'Add stock', 'NSE / BSE · long or short'], ['mf', '🧺', 'Add mutual fund', 'Search by scheme name'], ['fd', '🏦', 'Add FD', 'Type it in or scan the receipt'], ['other', '💼', 'Other asset', 'PPF, EPF, NPS, gold, bonds, property, crypto'], ['sep'], ['import', '⬇️', 'Import statement', 'Broker / CAS file, PDF or text']];
+  var FAB_ITEMS = [['stock', '📈', 'Add stock', 'NSE / BSE · long or short'], ['mf', '🧺', 'Add mutual fund', 'Search by scheme name'], ['fd', '🏦', 'Add FD', 'Type it in or scan the receipt'], ['sgb', '🪙', 'Add SGB', 'Sovereign Gold Bond · interest & live price'], ['bond', '📜', 'Add bond', 'Bond, NCD, G-sec, T-bill'], ['other', '💼', 'Other asset', 'PPF, EPF, NPS, gold, property, crypto'], ['sep'], ['import', '⬇️', 'Import statement', 'Broker / CAS file, PDF or text']];
   function fabMenuHtml() {
     return FAB_ITEMS.map(function (f) { return f[0] === 'sep' ? '<div class="fm-sep"></div>' : '<button type="button" role="menuitem" data-fab="' + f[0] + '"><span class="fm-ic">' + f[1] + '</span><span>' + esc(f[2]) + '<small>' + esc(f[3]) + '</small></span></button>'; }).join('');
   }
@@ -5637,21 +8273,83 @@
     document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && document.body.classList.contains('fab-open')) fabOpen(false); });
     window.addEventListener('resize', function () { clearTimeout(bindFab._t); bindFab._t = setTimeout(measureBottomNav, 150); });
   }
+  function closeOverflowMenu(restoreFocus) {
+    var menu = $('#overflowMenu'), button = $('#moreBtn');
+    if (!menu || menu.hidden) return;
+    menu.hidden = true;
+    if (button) {
+      button.setAttribute('aria-expanded', 'false');
+      if (restoreFocus) button.focus();
+    }
+  }
+  function openOverflowMenu(on) {
+    var menu = $('#overflowMenu'), button = $('#moreBtn');
+    if (!menu || !button) return;
+    on = on === undefined ? menu.hidden : !!on;
+    if (on) { fabOpen(false); closeDrawer(); closeNavFabMenu(); }
+    menu.hidden = !on;
+    button.setAttribute('aria-expanded', String(on));
+    if (on) {
+      var first = $('[role="menuitem"]', menu);
+      if (first) first.focus();
+    }
+  }
+  function pickOverflowAction(action) {
+    closeOverflowMenu(false);
+    if (action === 'search') return openGlobalSearch();
+    if (action === 'reports' || action === 'settings') return setTab(action);
+    if (action === 'add') return fabOpen(true);
+    if (action === 'refresh') {
+      if (tab === 'news') { CACHE.news = {}; renderNews($('#main')); }
+      return refreshAll({ force: true });
+    }
+  }
+  function bindOverflowMenu() {
+    var button = $('#moreBtn'), menu = $('#overflowMenu');
+    if (!button || !menu) return;
+    var actions = menu.innerHTML;
+    menu.innerHTML = '<div class="nav-route-list nav-route-overflow">' + navigationRoutes().map(function (r) { return navRouteHtml(r, 'overflow'); }).join('') + '</div>' + navThemeControlHtml() + '<div class="overflow-divider"></div>' + actions;
+    button.onclick = function () { openOverflowMenu(); };
+    menu.onclick = function (e) {
+      var route = e.target.closest('[data-navroute]');
+      if (route) { var destination = route.getAttribute('data-navroute'); closeOverflowMenu(false); setTab(destination); return; }
+      var item = e.target.closest('[data-overflow]');
+      if (item) pickOverflowAction(item.getAttribute('data-overflow'));
+    };
+    menu.onkeydown = function (e) {
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      var items = $$('[role="menuitem"]', menu), current = items.indexOf(document.activeElement);
+      if (!items.length) return;
+      e.preventDefault();
+      items[(current + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length].focus();
+    };
+    document.addEventListener('click', function (e) {
+      var themeButton = e.target && e.target.closest && e.target.closest('[data-navtheme]');
+      if (themeButton) { e.preventDefault(); e.stopPropagation(); toggleNavTheme(); return; }
+    });
+    document.addEventListener('click', function (e) {
+      if (!menu.hidden && !e.target.closest('#overflowMenu') && !e.target.closest('#moreBtn')) closeOverflowMenu(false);
+      if (!$('#navFabMenu').hidden && !e.target.closest('#navFabMenu') && !e.target.closest('#navFab')) closeNavFabMenu();
+    });
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeNavFabMenu(); });
+  }
 
   // ================= 2.7.9: side panel ("Shortcuts"): 5 slots on the right edge =================
   // Destinations come from the drawer menu (#tabbar) plus the menu actions below, so the list follows the menu.
   var SP_SLOTS = 5;
   var SP_ACTIONS = [['act:check', '🩺', 'Check accounts', 'Accounts'], ['act:nottrading', '💤', 'Not trading', 'Not trading'], ['act:newlist', '🆕', 'New listings', 'New listings'], ['act:manage', '👥', 'Manage profiles', 'Profiles']];
-  var SET_DEST = { themes: 'tab:themes', check: 'act:check', manage: 'act:manage', nottrading: 'act:nottrading', newlist: 'act:newlist' };
+  var SET_DEST = { check: 'act:check', manage: 'act:manage', nottrading: 'act:nottrading', newlist: 'act:newlist' };
   function navDests() {
-    var icon = { dashboard: ['🏠', 'Home'], themes: ['🎨', 'Themes'] };
+    var icon = { dashboard: ['🏠', 'Home'] };
     QUICK_TILES.forEach(function (q) { icon[q[0]] = [q[1], q[2]]; });
-    var out = $$('#tabbar button[data-tab]').map(function (b) {
+    syncDebtNav();
+    var out = $$('#tabbar button[data-tab]').filter(function (b) { return !b.hidden; }).map(function (b) {
       var t = b.getAttribute('data-tab'), sp = b.querySelector('span'), lbl = sp ? sp.textContent.trim() : t, ic = icon[t] || ['•', lbl];
       return { id: 'tab:' + t, icon: ic[0], label: lbl, short: ic[1] };
     });
     SP_ACTIONS.forEach(function (a) { out.push({ id: a[0], icon: a[1], label: a[2], short: a[3] }); });
-    return out;
+    out.push({ id: 'act:search', icon: '🔍', label: 'Search everything', short: 'Search' });
+    return out.concat(reportDests());
   }
   function destById(id) { return navDests().filter(function (d) { return d.id === id; })[0]; }
   function goDest(id) {
@@ -5659,18 +8357,147 @@
     if (drawerIsOverlay()) closeDrawer();
     document.body.classList.remove('sp-open');
     if (/^tab:/.test(id)) return setTab(id.slice(4));
-    if (id === 'act:themes') return openThemes();
     if (id === 'act:check') return openAccountsCheck();
     if (id === 'act:manage') return openManageProfiles();
     if (id === 'act:nottrading') return openNotTrading();
     if (id === 'act:newlist') { rpSec = 'newlist'; return setTab('reports'); }
+    if (id === 'act:search') return openGlobalSearch();
+    if (/^rp:/.test(id) && isSigSec(id.slice(3))) { sigSec = id.slice(3); if (tab === 'signals') { render(); renderDrawerReports(); return; } return setTab('signals'); }
+    if (/^rp:/.test(id)) { rpSec = id.slice(3); if (tab === 'reports') { render(); renderDrawerReports(); return; } return setTab('reports'); }
+    if (/^an:/.test(id)) { anSec = id.slice(3); if (tab === 'analysis') { render(); renderDrawerReports(); return; } return setTab('analysis'); }
+  }
+  // 2.11.0: side menu › "All reports": every report and analysis view, each with a pin for the side panel
+  function renderDrawerReports() {
+    var rb = $('#tabbar button[data-tab="reports"]'); if (!rb) return;
+    var box = $('#drawerRp');
+    if (!box) { box = document.createElement('div'); box.id = 'drawerRp'; box.className = 'drawer-rp'; rb.insertAdjacentElement('afterend', box); }
+    var open = !!S.settings.drawerRpOpen, ds = reportDests(), sp = spItems();
+    var x = '<button type="button" class="drawer-rp-h" id="drawerRpH" aria-expanded="' + open + '" aria-controls="drawerRpList"><span class="drp-ic">📑</span><span class="grow">All reports<small>52-week, movers, volume and ' + (ds.length - 3) + ' more · 📌 = side panel</small></span><span class="drp-car">' + (open ? '▴' : '▾') + '</span></button>';
+    if (open) {
+      var grp = '';
+      x += '<div class="drawer-rp-list" id="drawerRpList">' + ds.map(function (d) {
+        var head = d.group !== grp ? '<div class="drp-g">' + esc(d.group) + '</div>' : ''; grp = d.group;
+        var on = (tab === 'reports' && d.id === 'rp:' + rpSec) || (tab === 'signals' && d.id === 'rp:' + sigSec) || (tab === 'analysis' && d.id === 'an:' + anSec), pin = sp.indexOf(d.id) >= 0;
+        return head + '<div class="drp-row' + (on ? ' on' : '') + '"><button type="button" class="drp-go" data-rpgo="' + esc(d.id) + '"><span class="drp-i">' + d.icon + '</span><span class="grow">' + esc(d.label) + '</span></button><button type="button" class="drp-pin' + (pin ? ' on' : '') + '" data-rppin="' + esc(d.id) + '" aria-pressed="' + pin + '" title="' + (pin ? 'In the side panel' : 'Add to side panel') + '" aria-label="' + (pin ? esc(d.label) + ' is in the side panel' : 'Add ' + esc(d.label) + ' to the side panel') + '">📌</button></div>';
+      }).join('') + '</div>';
+    }
+    box.innerHTML = x;
+    $('#drawerRpH', box).onclick = function () { S.settings.drawerRpOpen = !open; save(); renderDrawerReports(); };
+    $$('[data-rpgo]', box).forEach(function (b) { b.onclick = function () { goDest(b.getAttribute('data-rpgo')); renderDrawerReports(); }; });
+    $$('[data-rppin]', box).forEach(function (b) { b.onclick = function (e) { e.stopPropagation(); var id = b.getAttribute('data-rppin'); if (spItems().indexOf(id) >= 0) toast('Already in the side panel · long-press its slot to remove'); else pinToPanel(id); renderDrawerReports(); }; });
+  }
+
+  // 2.11.0: one search over stocks, funds, FDs, other assets, people, sub-folders, screens and reports
+  function searchDests() {
+    var out = navDests().filter(function (d) { return !/^(rp|an):/.test(d.id) && d.id !== 'act:search'; }).map(function (d) { return { id: d.id, icon: d.icon, label: d.label, kind: 'screen' }; });
+    return out.concat(reportDests());
+  }
+  let gsRecent = [];
+  let gsEngine = 'all';
+  function openGlobalSearch(q0, eng0) {
+    // 2.12.0: js/gsearch.js is fetched on first use; 2.13.0: js/market.js adds the extra engines
+    if (!window.GSearch) { loadScript('js/gsearch.js').then(() => { openGlobalSearch(q0, eng0); }, e => { toast(`Search could not load: ${e.message}`); }); return; }
+    if (!window.Market) { loadScript('js/market.js').then(() => { window.Market.init(window.DP); openGlobalSearch(q0, eng0); }, e => { toast(`Search engines could not load: ${e.message}`); }); return; }
+    if (drawerIsOverlay()) closeDrawer();
+    document.body.classList.remove('sp-open'); if (S.settings.sidePanel) renderSidePanel();
+    if (eng0) gsEngine = eng0;
+    const idx = GSearch.build(S, { dests: searchDests(), folderLabel(m) { return folderLabel(m); }, platform(h, m) { return C.mfPlatform(h, m); } });
+    openSheet('Search', (body, entry) => {
+      const ENG = window.Market.ENGINES;
+      body.innerHTML = `<div class="gs-box"><span class="gs-mag" aria-hidden="true">🔍</span><input type="search" id="gsq" class="gs-q" placeholder="Stocks, funds, FDs, people, reports…" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" aria-label="Search everything" value="${esc(q0 || '')}"></div><div class="gs-eng" id="gse" role="tablist" aria-label="Where to search">${ENG.map(e => `<button type="button" role="tab" class="gs-e" data-eng="${e[0]}"><span aria-hidden="true">${e[2]}</span> ${esc(e[1])}</button>`).join('')}</div><div id="gsr" class="gs-res"></div>`;
+      const q = $('#gsq', body);
+      const res = $('#gsr', body);
+      let cur = [];
+      let liveItems = [];
+      let seq = 0;
+      let deb = 0;
+      const PH = { all: 'Stocks, funds, FDs, people, reports…', live: 'Any stock, index or ETF: NSE, BSE, world…', mf: 'Mutual fund name or AMC…', news: 'News about a company or topic…', web: 'Search Google, Screener, Moneycontrol…' };
+      function item(e, i) { return `<button type="button" class="gs-item" data-gi="${i}"><span class="gs-ic">${e.icon}</span><span class="grow"><b>${esc(e.label)}</b><small>${esc(e.sub || '')}</small></span><span class="gs-k">${esc(GSearch.KIND_LABEL[e.kind].replace(/ &.*$/, ''))}</span></button>`; }
+      function xitem(e, i) { return `<button type="button" class="gs-item" data-xi="${i}"${e.sym ? ` data-lq="${esc(e.sym)}"` : ''}><span class="gs-ic">${e.icon}</span><span class="grow"><b>${esc(e.label)}</b><small>${esc(e.sub || '')}</small></span>${e.sym ? '<span class="gs-px"><b class="lq-p"></b><small class="lq-c"></small></span>' : `<span class="gs-k">${esc(e.tag || '')}</span>`}</button>`; }
+      function syncEng() {
+        $$('#gse [data-eng]', body).forEach(b => { const on = b.getAttribute('data-eng') === gsEngine; b.classList.toggle('on', on); b.setAttribute('aria-selected', on ? 'true' : 'false'); });
+        q.placeholder = PH[gsEngine] || PH.all;
+      }
+      function elsewhere(v) {
+        return `<div class="gs-h">Search elsewhere for “${esc(v)}”</div><div class="chips gs-else">${ENG.filter(e => e[0] !== 'all').map(e => `<button type="button" class="chip" data-else="${e[0]}">${e[2]} ${esc(e[1])}</button>`).join('')}</div>`;
+      }
+      function bindCommon() {
+        $$('[data-gi]', res).forEach(b => { b.onclick = () => { pick(cur[+b.getAttribute('data-gi')]); }; });
+        $$('[data-gsr]', res).forEach(b => { b.onclick = () => { q.value = b.getAttribute('data-gsr'); draw(); q.focus(); }; });
+        $$('[data-else]', res).forEach(b => { b.onclick = () => { gsEngine = b.getAttribute('data-else'); syncEng(); draw(); }; });
+        $$('[data-xi]', res).forEach(b => { b.onclick = () => { const e = liveItems[+b.getAttribute('data-xi')]; if (e && e.act) { remember(); e.act(); } }; });
+      }
+      function remember() { const v = q.value.trim(); if (v) gsRecent = [v].concat(gsRecent.filter(r => r.toLowerCase() !== v.toLowerCase())).slice(0, 6); }
+      function drawLocal() {
+        const v = q.value.trim();
+        if (!v) {
+          const quick = ['rp:w52', 'rp:movers', 'rp:volume', 'rp:mfbroker', 'tab:market', 'tab:mfs', 'tab:fds', 'act:check', 'tab:downloads'].map(id => idx.filter(e => e.id === id)[0]).filter(Boolean);
+          cur = quick;
+          res.innerHTML = `${gsRecent.length ? `<div class="gs-h">Recent</div><div class="chips">${gsRecent.map(r => `<button type="button" class="chip" data-gsr="${esc(r)}">${esc(r)}</button>`).join('')}</div>` : ''}<div class="gs-h">Quick open</div>${quick.map(item).join('')}<p class="hint">Type a stock (TCS, Reliance), a fund or folio, an FD bank or number, a person, a broker, a DP ID or a report (52-week, volume, movers). Use the tabs above to search live stocks, all mutual funds, news or other websites.</p>`;
+        } else {
+          cur = GSearch.query(idx, v, 80);
+          res.innerHTML = (cur.length ? GSearch.group(cur).map(g => `<div class="gs-h">${esc(g.label)} <span class="muted">${g.items.length}</span></div>${g.items.map(e => item(e, cur.indexOf(e))).join('')}`).join('') : `<div class="empty"><div class="em">🔎</div>Nothing in your portfolio for “${esc(v)}”.</div>`) + elsewhere(v);
+        }
+        bindCommon();
+      }
+      function drawRemote() {
+        const v = q.value.trim();
+        if (!v) { res.innerHTML = `<div class="empty"><div class="em">${gsEngine === 'live' ? '📈' : (gsEngine === 'mf' ? '🧺' : (gsEngine === 'news' ? '📰' : '🌐'))}</div>${esc(PH[gsEngine])}</div>`; return; }
+        const my = ++seq;
+        res.innerHTML = '<div class="gs-wait"><i></i><i></i><i></i></div>';
+        clearTimeout(deb);
+        deb = setTimeout(() => {
+          window.Market.search(gsEngine, v).then(r => {
+            if (my !== seq || !document.body.contains(res)) return;
+            liveItems = r.items;
+            res.innerHTML = (r.items.length ? r.items.map(xitem).join('') + (r.note ? `<p class="hint">${esc(r.note)}</p>` : '') : `<div class="empty"><div class="em">🔎</div>No ${esc(ENG.filter(e => e[0] === gsEngine)[0][1].toLowerCase())} results for “${esc(v)}”.</div>`) + (gsEngine === 'web' ? '' : `<div class="gs-h">Try another source</div><div class="chips gs-else">${ENG.filter(e => e[0] !== 'all' && e[0] !== gsEngine).map(e => `<button type="button" class="chip" data-else="${e[0]}">${e[2]} ${esc(e[1])}</button>`).join('')}</div>`);
+            bindCommon(); window.Market.paint();
+          }, e => {
+            if (my !== seq || !document.body.contains(res)) return;
+            res.innerHTML = `<div class="empty"><div class="em">📡</div>Could not reach the ${esc(ENG.filter(x => x[0] === gsEngine)[0][1])} source: ${esc(e.message)}.<br><button type="button" class="btn sm ghost" id="gsRetry" style="margin-top:10px">Try again</button></div>`;
+            const rb = $('#gsRetry', res); if (rb) rb.onclick = () => { drawRemote(); };
+          });
+        }, 320);
+      }
+      function draw() { if (gsEngine === 'all') drawLocal(); else drawRemote(); }
+      function pick(e) {
+        if (!e) return;
+        remember();
+        openSearchHit(e);
+      }
+      $$('#gse [data-eng]', body).forEach(b => { b.onclick = () => { gsEngine = b.getAttribute('data-eng'); syncEng(); draw(); q.focus(); }; });
+      q.oninput = draw;
+      q.onkeydown = e => {
+        if (e.key !== 'Enter') return;
+        e.preventDefault();
+        const v = q.value.trim(); if (!v) return;
+        if (gsEngine === 'all') {
+          const top = GSearch.query(idx, v, 1)[0];
+          if (top) pick(top); else { gsEngine = 'live'; syncEng(); draw(); }
+        } else {
+          const first = $('[data-xi]', res); if (first) first.click();
+        }
+      };
+      syncEng(); draw();
+      setTimeout(() => { try { q.focus(); } catch (er) { } }, 80);
+    }, '', { size: 'wide' });
+  }
+  function openSearchHit(e) {
+    while (sheetStack.length) closeTop();
+    if (e.kind === 'screen' || e.kind === 'report') return goDest(e.id);
+    if (e.kind === 'person') return openPerson(e.id);
+    if (e.kind === 'folder') { setScope('folder', e.id); return setTab('holdings'); }
+    var h = S.holdings.filter(function (x) { return x.id === e.id; })[0]; if (!h) return;
+    if (h.type === 'fd') { setTab('fds'); return openForm('fd', h); }
+    if (C.isDebt(h)) { setTab(DEBT[h.subtype].tab); return openDebtForm(h.subtype, h); }
+    openHolding(e.id);
   }
   function spItems() {
     var l = Array.isArray(S.settings.sidePanelItems) ? S.settings.sidePanelItems.slice(0, SP_SLOTS) : [];
     while (l.length < SP_SLOTS) l.push(null);
-    return l.map(function (id) { if (id === 'act:themes') id = 'tab:themes'; return id && destById(id) ? id : null; });
+    return l.map(function (id) { return id && destById(id) ? id : null; });
   }
-  function spSet(i, id) { var l = spItems(); l[i] = id || null; S.settings.sidePanelItems = l; save(); renderSidePanel(); refreshSheets(); }
+  function spSet(i, id) { var l = spItems(); l[i] = id || null; S.settings.sidePanelItems = l; save(); renderSidePanel(); refreshSheets(); if ($('#drawerRp')) renderDrawerReports(); }
   function pinToPanel(id) {
     var l = spItems(), d = destById(id); if (!d) return;
     if (l.indexOf(id) >= 0) return toast(d.label + ' is already in the side panel');
@@ -5687,14 +8514,23 @@
     });
   }
   function spPick(i) {
-    var cur = spItems(), opts = navDests().filter(function (d) { return cur.indexOf(d.id) < 0 || cur[i] === d.id; }).map(function (d) { return { label: d.icon + '  ' + d.label, value: d.id, on: cur[i] === d.id }; });
+    var cur = spItems(), opts = navDests().filter(function (d) { return cur.indexOf(d.id) < 0 || cur[i] === d.id; }).map(function (d) { return { label: d.icon + '  ' + d.label, sub: /^rp:/.test(d.id) ? 'Report' : (/^an:/.test(d.id) ? 'Analysis' : ''), value: d.id, on: cur[i] === d.id }; });
     picker('Shortcut ' + (i + 1) + ' of ' + SP_SLOTS, opts, function (v) { spSet(i, v); });
   }
   function spEdit(i) {
     var d = destById(spItems()[i]); if (!d) return spPick(i);
     picker(d.icon + ' ' + d.label, [{ label: '🔁 Replace with…', value: 'rep' }, { label: '✕ Remove from side panel', value: 'del' }, { label: 'Cancel', value: '' }], function (v) { if (v === 'rep') spPick(i); else if (v === 'del') spSet(i, null); });
   }
-  var spEditMode = false;
+  var spEditMode = false, spAnimNext = false, spCloseT = null;
+  // 2.19.3: spring close (3D swing out) before the rail is hidden; instant when motion is reduced or on the desktop rail
+  function spClose() {
+    if (!document.body.classList.contains('sp-open')) return;
+    var still = heroReduced() || window.matchMedia('(min-width: 1000px)').matches;
+    if (still) { document.body.classList.remove('sp-open'); renderSidePanel(); return; }
+    document.body.classList.add('sp-closing');
+    clearTimeout(spCloseT);
+    spCloseT = setTimeout(function () { document.body.classList.remove('sp-open', 'sp-closing'); renderSidePanel(); }, 230);
+  }
   function renderSidePanel() {
     var on = !!S.settings.sidePanel;
     document.body.classList.toggle('has-sidepanel', on);
@@ -5706,16 +8542,18 @@
       ($('#app') || document.body).appendChild(box);
     }
     var items = spItems();
-    var x = '<button type="button" class="sp-tab" id="spTab" aria-label="Shortcuts" aria-expanded="' + document.body.classList.contains('sp-open') + '"><span>⋮</span></button><div class="sp-rail">';
+    var anim = spAnimNext && document.body.classList.contains('sp-open'); spAnimNext = false; // stagger only on the render that opens the panel
+    var x = '<button type="button" class="sp-tab" id="spTab" aria-label="Shortcuts" aria-expanded="' + document.body.classList.contains('sp-open') + '"><span>⋮</span></button><div class="sp-rail' + (anim ? ' sp-anim' : '') + '"><button type="button" class="sp-search" id="spSearch" aria-label="Search everything" title="Search" style="--i:0"><span class="sp-ic">🔍</span><span class="sp-l">Search</span></button>';
     x += items.map(function (id, i) {
       var d = id && destById(id);
-      return d ? '<button type="button" class="sp-slot' + (('tab:' + tab) === id ? ' on' : '') + (spEditMode ? ' editing' : '') + '" data-sp="' + i + '" title="' + esc(d.label) + '"><span class="sp-ic">' + d.icon + '</span><span class="sp-l">' + esc(d.short) + '</span>' + (spEditMode ? '<i class="sp-x">✕</i>' : '') + '</button>'
-        : '<button type="button" class="sp-slot empty" data-sp="' + i + '" aria-label="Add shortcut ' + (i + 1) + '"><span class="sp-ic">+</span></button>';
+      return d ? '<button type="button" class="sp-slot' + (('tab:' + tab) === id ? ' on' : '') + (spEditMode ? ' editing' : '') + '" data-sp="' + i + '" title="' + esc(d.label) + '" style="--i:' + (i + 1) + '"><span class="sp-ic">' + d.icon + '</span><span class="sp-l">' + esc(d.short) + '</span>' + (spEditMode ? '<i class="sp-x">✕</i>' : '') + '</button>'
+        : '<button type="button" class="sp-slot empty" data-sp="' + i + '" aria-label="Add shortcut ' + (i + 1) + '" style="--i:' + (i + 1) + '"><span class="sp-ic">+</span></button>';
     }).join('');
-    x += '<button type="button" class="sp-edit' + (spEditMode ? ' on' : '') + '" id="spEdit" aria-pressed="' + spEditMode + '" title="Edit shortcuts">' + (spEditMode ? '✓' : '✎') + '</button></div>';
+    x += '<button type="button" class="sp-edit' + (spEditMode ? ' on' : '') + '" id="spEdit" aria-pressed="' + spEditMode + '" title="Edit shortcuts" style="--i:' + (items.length + 1) + '">' + (spEditMode ? '✓' : '✎') + '</button></div>';
     box.innerHTML = x;
-    $('#spTab', box).onclick = function () { document.body.classList.toggle('sp-open'); renderSidePanel(); };
+    $('#spTab', box).onclick = function () { if (document.body.classList.contains('sp-open')) return spClose(); clearTimeout(spCloseT); document.body.classList.remove('sp-closing'); document.body.classList.add('sp-open'); spAnimNext = true; renderSidePanel(); };
     $('#spEdit', box).onclick = function () { spEditMode = !spEditMode; renderSidePanel(); };
+    $('#spSearch', box).onclick = function () { openGlobalSearch(); };
     $$('[data-sp]', box).forEach(function (b) {
       var i = +b.getAttribute('data-sp'), t = null, long = false;
       var start = function () { long = false; clearTimeout(t); t = setTimeout(function () { long = true; if (items[i]) spEdit(i); }, 550); };
@@ -5730,7 +8568,8 @@
     // a pin on every drawer menu item (shown only while the side panel is on)
     $$('#tabbar button[data-tab]').forEach(function (b) { if (!b.querySelector('.pin-btn')) b.insertAdjacentHTML('beforeend', pinHtml('tab:' + b.getAttribute('data-tab'))); });
     bindPins($('#tabbar'));
-    document.addEventListener('click', function (e) { if (document.body.classList.contains('sp-open') && e.target.isConnected && !e.target.closest('#sidePanel') && !e.target.closest('.modal-bg')) { document.body.classList.remove('sp-open'); renderSidePanel(); } });
+    renderDrawerReports();
+    document.addEventListener('click', function (e) { if (document.body.classList.contains('sp-open') && e.target.isConnected && !e.target.closest('#sidePanel') && !e.target.closest('.modal-bg')) spClose(); });
     renderSidePanel();
   }
   function openSidePanelSettings() {
@@ -5739,7 +8578,7 @@
         var items = spItems();
         var x = '<div class="row between toggle-row"><div><b>Show side panel</b><div class="hint">A slim rail with 5 shortcuts on the right edge: a small pull tab on phones, docked on wide screens.</div></div><label class="switch"><input type="checkbox" id="spOn"' + (S.settings.sidePanel ? ' checked' : '') + '><span></span></label></div>';
         x += '<div class="section-title">Slots</div><div class="mh-list">' + items.map(function (id, i) { var d = id && destById(id); return '<div class="mh-row"><span class="grow"><b>' + (i + 1) + '. ' + (d ? d.icon + ' ' + esc(d.label) : '<span class="muted">Empty</span>') + '</b></span><button type="button" class="btn sm ghost" data-sps="' + i + '">' + (d ? 'Change' : '+ Add') + '</button>' + (d ? '<button type="button" class="btn sm ghost" data-spd="' + i + '">Remove</button>' : '') + '</div>'; }).join('') + '</div>';
-        x += '<p class="hint">Also: tap 📌 next to a menu item to put it in the first empty slot; long-press a slot (or tap ✎ on the panel) to replace or remove it.</p>';
+        x += '<p class="hint">Also: tap 📌 next to a menu item or a report (side menu › All reports, or the 📌 button on each report) to put it in the first empty slot; long-press a slot (or tap ✎ on the panel) to replace or remove it. 🔍 at the top of the panel searches everything.</p>';
         body.innerHTML = x;
         $('#spOn', body).onchange = function () { S.settings.sidePanel = this.checked; save(); renderSidePanel(); render(true); };
         $$('[data-sps]', body).forEach(function (b) { b.onclick = function () { spPick(+b.getAttribute('data-sps')); }; });
@@ -5750,51 +8589,505 @@
   }
 
   // ---------------- boot ----------------
+  // ---------------- 2.9.0: account + encrypted Google Drive sync (no server) ----------------
+  // Account record (this device): Account.load() / 'fp_account_v1' = { userId, email, created, keyring, fileId,
+  // profileId, localStamp (last change here), syncedStamp (stamp both sides had at the last sync), lastSync,
+  // withDocs, bio }. The data key (DEK) is only in memory while signed in.
+  var ACC = null, DEK = null, syncT = null, syncBusy = false, syncMsg = '', acctRefresh = null;
+  var GCFG = window.DUGAR_CONFIG || {};
+  function acctOn() { return !!(window.Account && window.GDrive && window.Secure); }
+  function acctSave() { if (ACC) Account.save(ACC); }
+  function googleReady() { return acctOn() && GDrive.configured(); }
+  function notSetUpHtml() { return '<div class="card soft warn-t">⚠️ <b>Google sign-in not set up yet.</b> The app keeps working on this device only (local mode). Add the OAuth client ID in <code>js/config.js</code> (see README).</div>'; }
+  function fmtAgo(t) { if (!t) return 'never'; var m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'just now' : (m < 60 ? m + ' min ago' : (m < 1440 ? Math.round(m / 60) + ' h ago' : fmtLocal(new Date(t)))); }
+  function acctStatus() { if (!ACC) return 'Off · data only on this device'; return ACC.userId + ' · ' + (DEK ? (syncMsg || ('synced ' + fmtAgo(ACC.lastSync))) : 'signed out'); }
+  function setSyncMsg(m) { renderSideUser(); syncMsg = m || ''; var d = $('#drawerVer'); if (d) d.textContent = APP_NAME + ' ' + APP_VERSION + (WEB ? ' · web' : '') + (ACC ? ' · ☁ ' + (DEK ? (syncMsg || 'synced ' + fmtAgo(ACC.lastSync)) : 'signed out') : ''); if (acctRefresh) acctRefresh(); }
+  // every save() marks the state changed; a quiet upload follows 8 s later while signed in to Google
+  function acctChanged() { if (!ACC) return; ACC.localStamp = Date.now(); acctSave(); if (DEK) { clearTimeout(syncT); syncT = setTimeout(function () { syncNow({ auto: true }); }, 8000); } }
+  function syncPayload() {
+    var obj = { app: 'DugarPortfolio', version: C.STATE_VERSION, appVersion: APP_VERSION, savedAt: new Date().toISOString(), state: S };
+    var rec = Secure.vault.exportRecord(); if (rec) obj.secure = rec; // the API-key vault stays encrypted with its own passphrase
+    return (ACC.withDocs && window.Vault ? Vault.exportDocs().then(function (d) { obj.docs = d; }) : Promise.resolve()).then(function () { return obj; });
+  }
+  function profileJson() { return JSON.stringify({ app: 'DugarPortfolio', userId: ACC.userId, email: ACC.email, created: ACC.created, appVersion: APP_VERSION, updated: new Date().toISOString() }); }
+  function uploadNow(stamp) {
+    stamp = stamp || ACC.localStamp || Date.now();
+    return syncPayload().then(function (obj) { return Account.sealState(DEK, ACC.keyring, obj, { stamp: stamp, userId: ACC.userId, appVersion: APP_VERSION, savedAt: obj.savedAt }); })
+      .then(function (env) { return GDrive.upload(GCFG.DRIVE_FILE, JSON.stringify(env), { stamp: String(stamp), userId: ACC.userId, v: '1' }, ACC.fileId); })
+      .catch(function (e) { if (ACC.fileId && e.status === 404) { ACC.fileId = ''; return uploadNow(stamp); } throw e; })
+      .then(function (f) {
+        ACC.fileId = f.id || ACC.fileId; ACC.syncedStamp = stamp; ACC.lastSync = Date.now(); acctSave();
+        if (ACC.profileId) return;
+        return GDrive.findFile(GCFG.PROFILE_FILE).then(function (p) { return GDrive.upload(GCFG.PROFILE_FILE, profileJson(), null, p && p.id); }).then(function (p) { ACC.profileId = p.id; acctSave(); });
+      });
+  }
+  // replace this device's data with a decrypted Drive copy (safety copy kept in fp_state_v1_pre_sync)
+  function applyRemote(obj, env) {
+    try { localStorage.setItem(STATE_KEY + '_pre_sync', JSON.stringify(S)); } catch (e) { }
+    var st = obj && obj.state; if (!st || !st.members) throw new Error('The Drive copy has no portfolio data');
+    S = C.migrate(JSON.parse(JSON.stringify(st))); if (window.FdGroup) FdGroup.migrateFds(S); C.setCustomBrokers(S.customBrokers || []); C.setExtraHolidays(S.settings && S.settings.extraHolidays); S.names = S.names || {}; C.setNameMap(S.names); S.isinSym = S.isinSym || {}; C.setIsinMap(S.isinSym);
+    mfReclassify(null, true); setTimeout(function () { ensureMfCodes(); }, 1500);
+    memberFilter = ''; personFilter = ''; clsFilter = '';
+    try { localStorage.setItem(STATE_KEY, JSON.stringify(S)); } catch (e) { toast('Could not save: device storage is full'); }
+    if (obj.secure && !Secure.vault.exists()) try { Secure.vault.importRecord(obj.secure); } catch (e) { }
+    ACC.keyring = env.keyring; ACC.localStamp = ACC.syncedStamp = +env.stamp || Date.now(); ACC.lastSync = Date.now(); acctSave();
+    applyTheme(); applyLayout(); render(); renderDrawerScope();
+    return (Array.isArray(obj.docs) && window.Vault ? Vault.importDocs(obj.docs, true).catch(function () { }) : Promise.resolve());
+  }
+  function downloadRemote(file) {
+    return GDrive.download(file.id).then(function (t) { var env = JSON.parse(t); return Account.openState(env, DEK).then(function (obj) { return { obj: obj, env: env }; }); });
+  }
+  // o: { auto, open, restore } — manual calls come from a tap, so Google's window may open
+  function syncNow(o) {
+    o = o || {};
+    if (!ACC || !DEK) return Promise.resolve();
+    if (!googleReady()) { setSyncMsg('Google sign-in not set up'); return Promise.resolve(); }
+    if (syncBusy) return Promise.resolve();
+    var getTok = GDrive.hasToken() ? Promise.resolve() : (o.auto ? Promise.reject(Object.assign(new Error('wait'), { code: 'auth' })) : GDrive.signIn({ hint: ACC.email }));
+    syncBusy = true; setSyncMsg('syncing…');
+    return getTok.then(function () { var tk = GDrive.token(); return tk && tk.email ? tk : GDrive.userInfo(); }).then(function (u) {
+      if (!Account.sameGoogleEmail(u.email, ACC.email)) { GDrive.signOut(); throw new Error('Google account ' + u.email + ' is not ' + ACC.email + ' (this account’s Gmail)'); }
+      return GDrive.findFile(GCFG.DRIVE_FILE);
+    }).then(function (file) {
+      if (file) ACC.fileId = file.id;
+      var remote = file ? +((file.appProperties || {}).stamp || 0) || 1 : 0;
+      var act = o.restore ? 'download' : Account.decide(ACC.localStamp, ACC.syncedStamp, remote);
+      if (act === 'upload') return uploadNow().then(function () { return 'Saved to Drive'; });
+      if (act === 'download') {
+        if (!file) return 'No Drive copy yet';
+        return downloadRemote(file).then(function (r) { return applyRemote(r.obj, r.env); }).then(function () { return 'Updated from Drive (' + fmtLocal(new Date(file.modifiedTime)) + ')'; });
+      }
+      if (act === 'conflict') {
+        return new Promise(function (res) {
+          syncBusy = false;
+          picker('Changed on this device and on another one. Which copy to keep?', [
+            { label: '📱 Keep this device’s copy', sub: 'changed ' + fmtAgo(ACC.localStamp) + ' · replaces the Drive copy', value: 'device' },
+            { label: '☁ Use the Drive copy', sub: 'saved ' + fmtLocal(new Date(file.modifiedTime)) + ' · replaces this device’s data', value: 'drive' },
+            { label: 'Decide later', value: '' }
+          ], function (v) {
+            syncBusy = true;
+            var p = v === 'device' ? uploadNow(Math.max(Date.now(), remote + 1)).then(function () { return 'Saved to Drive'; }) : (v === 'drive' ? downloadRemote(file).then(function (r) { return applyRemote(r.obj, r.env); }).then(function () { return 'Updated from Drive'; }) : Promise.resolve('Sync waiting: both copies changed'));
+            res(p);
+          });
+        });
+      }
+      ACC.lastSync = Date.now(); acctSave(); return '';
+    }).then(function (msg) {
+      syncBusy = false; setSyncMsg(''); if (msg && !o.auto) toast(msg); else if (msg && /Updated/.test(msg)) toast(msg);
+    }, function (e) {
+      syncBusy = false;
+      if (e.code === 'auth') { setSyncMsg('waiting for Google sign-in · tap Sync now'); if (!o.auto) toast(e.message === 'wait' ? 'Sign in with Google to sync' : e.message); return; }
+      setSyncMsg('sync failed'); if (!o.auto || o.open) toast('Drive sync: ' + e.message);
+    });
+  }
+  // ---- sign-in screen (shown when the app opens and this device has an account) ----
+  function showLogin(msg) {
+    if (!ACC || $('#acctLogin')) return;
+    DEK = null; document.body.classList.add('app-locked');
+    var bg = document.createElement('div'); bg.className = 'modal-bg lock-screen'; bg.id = 'acctLogin';
+    var bio = !!(ACC.bio && Secure.bio.enrolled());
+    bg.innerHTML = '<div class="modal text-modal acct-login" role="dialog" aria-modal="true"><img src="icons/icon-192.png" alt="" width="64" height="64"><h3>' + APP_NAME + '</h3><div class="hint">Sign in to open your portfolio</div>' +
+      '<form id="alForm" autocomplete="on"><input id="alUser" name="username" autocomplete="username" autocapitalize="off" spellcheck="false" placeholder="User ID" aria-label="User ID">' +
+      '<input id="alPass" name="password" type="password" autocomplete="current-password" placeholder="Password" aria-label="Password">' +
+      '<div class="pin-err" id="alErr">' + esc(msg || '') + '</div><button class="btn block" id="alGo" type="submit">Sign in</button></form>' +
+      (bio ? '<button class="btn ghost block mt bio-btn" id="alBio" type="button">👆 Fingerprint / Face ID</button>' : '') +
+      '<div class="row wrap gap mt acct-links"><a href="#" id="alFid">Forgot User ID?</a><a href="#" id="alFpw">Forgot password?</a></div></div>';
+    document.body.appendChild(bg);
+    var err = $('#alErr', bg);
+    function done(dek) { DEK = dek; bg.remove(); document.body.classList.remove('app-locked'); toast('Signed in as ' + ACC.userId); afterLogin(); }
+    $('#alForm', bg).onsubmit = function (e) {
+      e.preventDefault();
+      var u = Account.normUserId($('#alUser', bg).value), p = $('#alPass', bg).value;
+      if (!u || !p) { err.textContent = 'Enter your User ID and password'; return; }
+      $('#alGo', bg).disabled = true; err.textContent = '…';
+      (u === ACC.userId ? Account.unwrapWithPassword(ACC.keyring, p) : Promise.reject(new Error('x'))).then(done, function () { $('#alGo', bg).disabled = false; err.textContent = 'Wrong User ID or password'; $('#alPass', bg).select(); });
+    };
+    if (bio) {
+      var runBio = function () { err.textContent = ''; Account.bioUnwrap(ACC.bio).then(done, function (e) { if ($('#acctLogin')) err.textContent = e.message; }); };
+      $('#alBio', bg).onclick = runBio; setTimeout(runBio, 300);
+    } else setTimeout(function () { $('#alUser', bg).focus(); }, 60);
+    $('#alFid', bg).onclick = function (e) { e.preventDefault(); forgotUserId(); };
+    $('#alFpw', bg).onclick = function (e) { e.preventDefault(); forgotPassword(); };
+  }
+  // right after sign-in (still inside the tap): get a Google token and check Drive for a newer copy
+  function afterLogin() { renderSideUser();
+    setSyncMsg('');
+    if (!googleReady()) return;
+    if (GDrive.hasToken()) { syncNow({ open: true }); return; }
+    GDrive.signIn({ hint: ACC.email }).then(function () { syncNow({ open: true }); }, function (e) { setSyncMsg('not synced · tap Sync now'); toast('Drive sync paused: ' + e.message); });
+  }
+  function signOutAcct() {
+    clearTimeout(syncT);
+    var go = function () { DEK = null; if (window.GDrive) GDrive.signOut(); while (sheetStack.length) closeTop(); setSyncMsg(''); showLogin('Signed out'); };
+    if (ACC && DEK && ACC.localStamp > (ACC.syncedStamp || 0) && GDrive.hasToken()) syncNow({}).then(go); else go();
+  }
+  // ---- Google sign-in + email checks used by sign-up, new device, forgot ID / password ----
+  function googleIdentity(hint, prompt) {
+    return GDrive.signIn({ hint: hint, prompt: prompt === undefined ? 'select_account' : prompt }).then(function () { return GDrive.userInfo(); }).then(function (u) {
+      if (u.email_verified !== true && u.email_verified !== 'true') throw new Error('Google says ' + (u.email || 'this email') + ' is not verified. Verify it with Google first.');
+      return u;
+    });
+  }
+  function readProfile() { return GDrive.findFile(GCFG.PROFILE_FILE).then(function (f) { return f ? GDrive.download(f.id).then(function (t) { var p = JSON.parse(t); p._id = f.id; return p; }) : null; }); }
+  function pwMeterHtml() { return '<div class="pw-meter"><i id="pwBar"></i></div><div class="hint" id="pwTip"></div>'; }
+  function bindPwMeter(body, ctx) {
+    var a = $('#pw1', body), bar = $('#pwBar', body), tip = $('#pwTip', body);
+    a.addEventListener('input', function () { var r = Account.passwordCheck(a.value, ctx); bar.style.width = (a.value ? (r.score + 1) * 20 : 0) + '%'; bar.className = 'pw-s' + r.score; tip.textContent = a.value ? r.label + (r.tips.length ? ' · ' + r.tips.join(' · ') : '') : 'At least 10 characters; mix words, digits and symbols. This password unlocks your data on every device.'; });
+    a.dispatchEvent(new Event('input'));
+    return function () { var r = Account.passwordCheck(a.value, ctx); if (!r.ok) return 'Choose a stronger password (' + (r.tips.join(', ') || r.label) + ')'; if (a.value !== $('#pw2', body).value) return 'The two passwords do not match'; return ''; };
+  }
+  function pwFields(label) { return fld(label || 'Password', '<input id="pw1" type="password" autocomplete="new-password">') + pwMeterHtml() + fld('Same password again', '<input id="pw2" type="password" autocomplete="new-password">'); }
+  function busy(btn, on, txt) { if (!btn) return; btn.disabled = on; if (txt) btn.textContent = txt; }
+  // ---- sign-up ----
+  function openSignUp() {
+    if (!googleReady()) return openAccount();
+    var st = {};
+    openSheet('Create account', function (body) {
+      function step1(errMsg) {
+        body.innerHTML = '<p class="hint">Your portfolio is encrypted on this device and saved only in your own Google Drive (hidden app folder). No Dugar server.</p>' +
+          fld('Choose a User ID', inp('su_uid', st.userId || '', 'text', 'autocapitalize="off" autocomplete="username" spellcheck="false" maxlength="20" placeholder="4-20: a-z 0-9 . _"')) +
+          fld('Your Gmail', inp('su_mail', st.email || '', 'email', 'autocomplete="email" placeholder="name@gmail.com"')) +
+          '<div class="pin-err" id="su_err">' + esc(errMsg || '') + '</div><button class="btn block" id="su_g" type="button">Continue with Google</button><p class="hint">Google asks you to allow the app’s own Drive folder. Sign in with the same Gmail you typed.</p>';
+        $('#su_g', body).onclick = function () {
+          var uid = $('#su_uid', body).value, mail = $('#su_mail', body).value, e = Account.userIdError(uid) || Account.emailError(mail), b = this;
+          if (e) { $('#su_err', body).textContent = e; return; }
+          st.userId = Account.normUserId(uid); st.email = Account.normEmail(mail);
+          busy(b, true, 'Waiting for Google…');
+          googleIdentity(st.email).then(function (u) {
+            if (!Account.sameGoogleEmail(u.email, st.email)) { GDrive.signOut(); throw new Error('You signed in to Google as ' + u.email + ', not ' + st.email + '. Use the Gmail you typed.'); }
+            st.email = Account.normEmail(u.email);
+            return readProfile();
+          }).then(function (p) {
+            if (p) throw new Error('This Google account already has a ' + APP_NAME + ' account (User ID “' + p.userId + '”). Use “I already have an account”.');
+            step2();
+          }).catch(function (er) { step1(er.message); });
+        };
+      }
+      function step2(errMsg) {
+        body.innerHTML = '<p class="hint">Signed in to Google as <b>' + esc(st.email) + '</b>. Now set your password: it encrypts your data and is never sent anywhere.</p>' + pwFields('Password') +
+          '<div class="pin-err" id="su_err">' + esc(errMsg || '') + '</div><button class="btn block" id="su_n" type="button">Continue</button>';
+        var chk = bindPwMeter(body, { userId: st.userId, email: st.email });
+        $('#su_n', body).onclick = function () {
+          var e = chk(); if (e) { $('#su_err', body).textContent = e; return; }
+          var pw = $('#pw1', body).value, b = this; busy(b, true, 'Encrypting…');
+          st.rk = Account.genRecoveryKey();
+          Account.createKeyring(pw, st.rk).then(function (r) { st.keyring = r.keyring; st.dek = r.dek; step3(); }, function (er) { busy(b, false, 'Continue'); $('#su_err', body).textContent = er.message; });
+        };
+      }
+      function step3(errMsg) {
+        body.innerHTML = '<div class="card soft rk-card"><b>🔑 Your Recovery Key</b><div class="rk-key" id="rkKey">' + esc(st.rk) + '</div><div class="hint">Shown only now. It is the only way back in if you forget your password. Keep it somewhere safe (not on this phone only).</div>' +
+          '<div class="row wrap gap mt"><button class="btn sm ghost grow" id="rkCopy" type="button">📋 Copy</button><button class="btn sm ghost grow" id="rkDl" type="button">⬇ Download</button><button class="btn sm ghost grow" id="rkMail" type="button">📧 Email to me</button></div><div class="hint" id="rkOut"></div></div>' +
+          '<label class="row gap mt"><input type="checkbox" id="rkOk"> I have saved my Recovery Key</label><div class="pin-err" id="su_err">' + esc(errMsg || '') + '</div><button class="btn block" id="su_c" type="button" disabled>Create account</button>';
+        $('#rkOk', body).onchange = function () { $('#su_c', body).disabled = !this.checked; };
+        $('#rkCopy', body).onclick = function () { copyText(st.rk, 'Recovery Key copied'); };
+        $('#rkDl', body).onclick = function () { downloadBlob(new Blob([recoveryText(st)], { type: 'text/plain' }), 'dugar-portfolio-recovery-key-' + st.userId + '.txt'); };
+        $('#rkMail', body).onclick = function () { var o = $('#rkOut', body); o.textContent = 'Waiting for Google…'; mailSelf(st.email, 'Your ' + APP_NAME + ' Recovery Key', recoveryText(st)).then(function () { o.textContent = '✅ Sent to ' + st.email; }, function (e) { o.textContent = '⚠️ ' + e.message; }); };
+        $('#su_c', body).onclick = function () {
+          var b = this; busy(b, true, 'Saving to your Drive…');
+          ACC = { userId: st.userId, email: st.email, created: new Date().toISOString(), keyring: st.keyring, localStamp: Date.now(), syncedStamp: 0, withDocs: false };
+          DEK = st.dek;
+          (GDrive.hasToken() ? Promise.resolve() : GDrive.signIn({ hint: st.email })).then(function () { return uploadNow(); }).then(function () {
+            acctSave(); st.dek = null; step4();
+          }, function (e) { ACC = null; DEK = null; Account.clear(); busy(b, false, 'Create account'); $('#su_err', body).textContent = 'Could not save to Drive: ' + e.message; });
+        };
+      }
+      function step4() {
+        body.innerHTML = '<div class="card soft">✅ <b>Account created.</b> User ID <b>' + esc(ACC.userId) + '</b> · ' + esc(ACC.email) + '<div class="hint">Your encrypted portfolio is in your Google Drive. Changes are saved there by themselves while you are signed in. On another device: Account › I already have an account.</div></div>' +
+          '<div id="bioBox"></div><button class="btn block mt" id="su_done" type="button">Done</button>';
+        bioOffer($('#bioBox', body));
+        $('#su_done', body).onclick = function () { closeTop(); render(true); setSyncMsg(''); };
+      }
+      step1();
+    }, '', { size: 'form' });
+  }
+  function recoveryText(st) { return APP_NAME + ' Recovery Key\n\nUser ID: ' + st.userId + '\nGmail: ' + st.email + '\nRecovery Key: ' + st.rk + '\n\nUse it in the app: sign-in screen › Forgot password? It unlocks your encrypted data so you can set a new password.\nKeep it private. Anyone with this key and access to your Google account can open your portfolio.\n'; }
+  function copyText(t, ok) { (navigator.clipboard && navigator.clipboard.writeText ? navigator.clipboard.writeText(t) : Promise.reject()).then(function () { toast(ok || 'Copied'); }, function () { toast('Copy not allowed here: select and copy it by hand'); }); }
+  // gmail.send is asked for only here, on its own tap (incremental consent)
+  function mailSelf(to, subject, text) {
+    return (GDrive.hasToken(GDrive.GMAIL_SEND) ? Promise.resolve() : GDrive.signIn({ scope: GDrive.GMAIL_SEND, hint: to })).then(function () { return GDrive.sendMail(to, subject, text); });
+  }
+  function bioOffer(box) {
+    if (!box || !ACC || !DEK) return;
+    Secure.bio.supported().then(function (ok) {
+      if (!ok || !document.body.contains(box)) return;
+      box.innerHTML = ACC.bio ? '<div class="hint">👆 Fingerprint / Face ID sign-in is on for this device.</div>' : '<div class="card soft"><b>👆 Fingerprint / Face ID</b><div class="hint">Sign in on this device without typing the password.</div><button class="btn sm mt" type="button" id="bioOn">Turn on</button></div>';
+      var b = $('#bioOn', box); if (b) b.onclick = function () { Account.bioWrap(DEK).then(function (w) { ACC.bio = w; acctSave(); toast('Fingerprint / Face ID sign-in on' + (w.mode === 'prf' ? '' : ' (device key)')); bioOffer(box); }, function (e) { toast(e.message); }); };
+    });
+  }
+  // ---- new device: Google + password ----
+  function openRestoreAccount() {
+    if (!googleReady()) return openAccount();
+    openSheet('Sign in on this device', function (body) {
+      var st = {};
+      function step1(errMsg) {
+        body.innerHTML = '<p class="hint">Sign in with the Gmail of your ' + APP_NAME + ' account, then enter your password. Your encrypted data comes from your Google Drive.</p><div class="pin-err" id="rs_err">' + esc(errMsg || '') + '</div><button class="btn block" id="rs_g" type="button">Sign in with Google</button>';
+        $('#rs_g', body).onclick = function () {
+          var b = this; busy(b, true, 'Waiting for Google…');
+          googleIdentity('').then(function (u) { st.email = Account.normEmail(u.email); return Promise.all([readProfile(), GDrive.findFile(GCFG.DRIVE_FILE)]); }).then(function (r) {
+            if (!r[1]) throw new Error('No ' + APP_NAME + ' data in the Drive of ' + st.email + '. Create an account instead.');
+            st.profile = r[0] || {}; st.file = r[1];
+            return GDrive.download(r[1].id);
+          }).then(function (t) { st.env = JSON.parse(t); if (!Account.isSyncEnvelope(st.env)) throw new Error('The Drive file is not a ' + APP_NAME + ' sync file'); step2(); }).catch(function (e) { step1(e.message); });
+        };
+      }
+      function step2(errMsg) {
+        body.innerHTML = '<p class="hint">Found the account <b>' + esc(st.profile.userId || st.env.userId || '') + '</b> (' + esc(st.email) + '), saved ' + esc(fmtLocal(new Date(st.file.modifiedTime))) + '.</p>' +
+          fld('Password', '<input id="rs_pw" type="password" autocomplete="current-password">') + '<div class="pin-err" id="rs_err">' + esc(errMsg || '') + '</div><button class="btn block" id="rs_go" type="button">Open my portfolio</button><p class="hint"><a href="#" id="rs_fp">Forgot password?</a></p>';
+        $('#rs_fp', body).onclick = function (e) { e.preventDefault(); closeTop(); forgotPassword(); };
+        $('#rs_go', body).onclick = function () {
+          var b = this; busy(b, true, 'Decrypting…');
+          Account.unwrapWithPassword(st.env.keyring, $('#rs_pw', body).value).then(function (dek) {
+            return Account.openState(st.env, dek).then(function (obj) {
+              var go = function () {
+                ACC = { userId: st.profile.userId || st.env.userId, email: st.email, created: st.profile.created || '', keyring: st.env.keyring, fileId: st.file.id, profileId: st.profile._id || '', withDocs: !!obj.docs };
+                DEK = dek;
+                return applyRemote(obj, st.env).then(function () { $('#acctLogin') && $('#acctLogin').remove(); document.body.classList.remove('app-locked'); body.innerHTML = '<div class="card soft">✅ Signed in as <b>' + esc(ACC.userId) + '</b>. This device now syncs with your Drive.</div><div id="bioBox"></div><button class="btn block mt" id="rs_done" type="button">Done</button>'; bioOffer($('#bioBox', body)); $('#rs_done', body).onclick = function () { closeTop(); }; setSyncMsg(''); });
+              };
+              var hasLocal = S.holdings.length > 0;
+              if (!hasLocal) return go();
+              busy(b, false, 'Open my portfolio');
+              confirmBox('Replace this device’s data (' + S.holdings.length + ' holdings) with the Drive copy (' + ((obj.state && obj.state.holdings) || []).length + ' holdings)? A safety copy of this device’s data is kept.', go);
+            });
+          }).catch(function (e) { busy(b, false, 'Open my portfolio'); $('#rs_err', body).textContent = e.message; });
+        };
+      }
+      step1();
+    }, '', { size: 'form' });
+  }
+  // ---- forgot User ID: Google -> profile file -> show it, email it on request ----
+  function forgotUserId() {
+    if (!googleReady()) { toast('Google sign-in not set up yet'); return; }
+    openSheet('Forgot User ID', function (body) {
+      function draw(errMsg) {
+        body.innerHTML = '<p class="hint">Sign in with the Gmail you used for ' + APP_NAME + '. Your User ID is read from your Drive and shown here.</p><div class="pin-err" id="fi_err">' + esc(errMsg || '') + '</div><button class="btn block" id="fi_g" type="button">Sign in with Google</button>';
+        $('#fi_g', body).onclick = function () {
+          var b = this; busy(b, true, 'Waiting for Google…');
+          googleIdentity(ACC ? ACC.email : '').then(function (u) { return readProfile().then(function (p) { return { u: u, p: p }; }); }).then(function (r) {
+            if (!r.p || !r.p.userId) return draw('No ' + APP_NAME + ' account for ' + r.u.email + '.');
+            var to = Account.normEmail(r.u.email);
+            body.innerHTML = '<div class="card soft">Your User ID<div class="rk-key">' + esc(r.p.userId) + '</div><div class="hint">' + esc(to) + '</div></div><button class="btn block mt" id="fi_m" type="button">📧 Email it to ' + esc(to) + '</button><div class="hint" id="fi_o"></div>';
+            $('#fi_m', body).onclick = function () {
+              var o = $('#fi_o', body); o.textContent = 'Waiting for Google…';
+              mailSelf(to, 'Your ' + APP_NAME + ' User ID', 'Your ' + APP_NAME + ' User ID is: ' + r.p.userId + '\n\nGmail: ' + to + '\nSign in with this User ID and your password. Forgot the password? Use “Forgot password?” with your Recovery Key.\n').then(function () { o.textContent = '✅ Sent to ' + to; }, function (e) { o.textContent = '⚠️ ' + e.message; });
+            };
+          }).catch(function (e) { draw(e.message); });
+        };
+      }
+      draw();
+    }, '', { size: 'form' });
+  }
+  // ---- forgot password: Google -> Drive copy -> Recovery Key unwraps the data key -> new password ----
+  function forgotPassword() {
+    if (!googleReady()) { toast('Google sign-in not set up yet'); return; }
+    openSheet('Forgot password', function (body) {
+      var st = {};
+      function step1(errMsg) {
+        body.innerHTML = '<p class="hint">You need your Recovery Key (shown once when the account was made). Sign in with the account’s Gmail first.</p><div class="pin-err" id="fp_err">' + esc(errMsg || '') + '</div><button class="btn block" id="fp_g" type="button">Sign in with Google</button>';
+        $('#fp_g', body).onclick = function () {
+          var b = this; busy(b, true, 'Waiting for Google…');
+          googleIdentity(ACC ? ACC.email : '').then(function (u) {
+            st.email = Account.normEmail(u.email);
+            if (ACC && !Account.sameGoogleEmail(st.email, ACC.email)) throw new Error('This device’s account uses ' + ACC.email + '. Sign in with that Gmail.');
+            return Promise.all([readProfile(), GDrive.findFile(GCFG.DRIVE_FILE)]);
+          }).then(function (r) { if (!r[1]) throw new Error('No ' + APP_NAME + ' data in this Google Drive'); st.profile = r[0] || {}; st.file = r[1]; return GDrive.download(r[1].id); })
+            .then(function (t) { st.env = JSON.parse(t); step2(); }).catch(function (e) { step1(e.message); });
+        };
+      }
+      function step2(errMsg) {
+        body.innerHTML = '<p class="hint">Account <b>' + esc(st.profile.userId || st.env.userId || '') + '</b> · ' + esc(st.email) + '</p>' + fld('Recovery Key', inp('fp_rk', '', 'text', 'autocapitalize="characters" autocomplete="off" spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX"')) + pwFields('New password') +
+          '<div class="pin-err" id="fp_err">' + esc(errMsg || '') + '</div><button class="btn block" id="fp_go" type="button">Set new password</button>';
+        var chk = bindPwMeter(body, { userId: st.profile.userId, email: st.email });
+        $('#fp_go', body).onclick = function () {
+          var e = chk(); if (e) { $('#fp_err', body).textContent = e; return; }
+          var b = this, pw = $('#pw1', body).value; busy(b, true, 'Checking…');
+          Account.unwrapWithRecovery(st.env.keyring, $('#fp_rk', body).value).then(function (dek) {
+            return Account.rewrapPassword(st.env.keyring, dek, pw).then(function (kr) {
+              // re-seal the Drive copy as it is (same data, same stamp) with the new key ring
+              return Account.openState(st.env, dek).then(function (obj) { return Account.sealState(dek, kr, obj, { stamp: st.env.stamp, userId: st.env.userId, appVersion: APP_VERSION, savedAt: st.env.savedAt }); })
+                .then(function (env2) { return GDrive.upload(GCFG.DRIVE_FILE, JSON.stringify(env2), { stamp: String(st.env.stamp || Date.now()), userId: String(st.env.userId || ''), v: '1' }, st.file.id); })
+                .then(function () {
+                  if (ACC && Account.sameGoogleEmail(ACC.email, st.email)) { ACC.keyring = kr; delete ACC.bio; acctSave(); DEK = dek; var lg = $('#acctLogin'); if (lg) { lg.remove(); document.body.classList.remove('app-locked'); } setSyncMsg(''); syncNow({ open: true }); }
+                  body.innerHTML = '<div class="card soft">✅ <b>New password set.</b> Use it on every device' + (ACC ? '' : ' (Account › I already have an account)') + '. Your Recovery Key stays the same.</div><button class="btn block mt" id="fp_done" type="button">Done</button>';
+                  $('#fp_done', body).onclick = function () { closeTop(); };
+                });
+            });
+          }).catch(function (er) { busy(b, false, 'Set new password'); $('#fp_err', body).textContent = er.message; });
+        };
+      }
+      step1();
+    }, '', { size: 'form' });
+  }
+  // ---- Settings › Account & Google Drive sync ----
+  function openAccount() {
+    openSheet('Account & Google Drive sync', function (body, entry) {
+      function draw() {
+        var x = '';
+        if (!googleReady()) x += notSetUpHtml();
+        if (!ACC) {
+          x += '<p class="hint">Today your data is only on this device. With an account it is also kept, encrypted on this device, in your own Google Drive (a hidden app folder only this app can see), so you can sign in on another phone or computer.</p>';
+          if (googleReady()) x += '<button class="btn block" id="ac_new" type="button">Create account</button><button class="btn ghost block mt" id="ac_have" type="button">I already have an account (new device)</button><p class="hint mt"><a href="#" id="ac_fid">Forgot User ID?</a> · <a href="#" id="ac_fpw">Forgot password?</a></p>';
+        } else {
+          x += '<div class="card soft"><b>' + esc(ACC.userId) + '</b> · ' + esc(ACC.email) + '<div class="hint">' + (DEK ? '☁ ' + esc(syncMsg || ('Last synced ' + fmtAgo(ACC.lastSync))) + (ACC.localStamp > (ACC.syncedStamp || 0) ? ' · changes waiting' : '') : 'Signed out') + (GDrive.hasToken() ? ' · Google connected' : ' · Google not connected (tap Sync now)') + '</div></div>';
+          if (DEK) {
+            x += '<div class="row wrap gap mt"><button class="btn grow" id="ac_sync" type="button">🔄 Sync now</button><button class="btn ghost grow" id="ac_rest" type="button">☁ Restore from Drive</button></div>';
+            x += '<div class="row between toggle-row mt"><div><b>Include documents</b><div class="hint">FD receipts and ID proofs (bigger uploads)</div></div><label class="switch"><input type="checkbox" id="ac_docs"' + (ACC.withDocs ? ' checked' : '') + '><span></span></label></div>';
+            x += '<div id="bioBox"></div>';
+            if (ACC.bio) x += '<button class="btn ghost sm mt" id="ac_bioOff" type="button">Turn off fingerprint / Face ID sign-in</button>';
+            x += '<button class="btn ghost block mt" id="ac_out" type="button">🚪 Sign out</button>';
+          } else x += '<button class="btn block mt" id="ac_in" type="button">Sign in</button>';
+          x += '<p class="hint mt"><a href="#" id="ac_fpw">Forgot password? (Recovery Key)</a> · <a href="#" id="ac_rm">Remove account from this device</a></p>';
+        }
+        x += '<p class="hint">🔒 AES-256-GCM on this device with a random data key; the key is locked by your password and by your Recovery Key (PBKDF2-SHA256, ' + Secure.crypto.ITER.toLocaleString('en-IN') + ' rounds). Google stores only the encrypted file and a small profile (User ID, Gmail, dates). Neither Google nor the app maker can read your portfolio.</p>';
+        body.innerHTML = x;
+        var on = function (id, f) { var e = $('#' + id, body); if (e) e.onclick = function (ev) { ev.preventDefault(); f.call(this); }; };
+        on('ac_new', function () { closeTop(); openSignUp(); });
+        on('ac_have', function () { closeTop(); openRestoreAccount(); });
+        on('ac_fid', function () { forgotUserId(); });
+        on('ac_fpw', function () { forgotPassword(); });
+        on('ac_sync', function () { syncNow({}).then(draw); });
+        on('ac_rest', function () { confirmBox('Replace this device’s data with the copy in your Drive? (a safety copy of this device’s data is kept)', function () { syncNow({ restore: true }).then(draw); }); });
+        on('ac_out', signOutAcct);
+        on('ac_in', function () { closeTop(); showLogin(); });
+        on('ac_bioOff', function () { delete ACC.bio; acctSave(); Account.bioForget(); toast('Fingerprint / Face ID sign-in off'); draw(); });
+        on('ac_rm', function () { confirmBox('Remove the account from this device? Your data stays here and in your Drive; this device stops syncing until you sign in again.', function () { Account.clear(); Account.bioForget(); ACC = null; DEK = null; GDrive.signOut(); setSyncMsg(''); draw(); toast('Account removed from this device'); }); });
+        var dc = $('#ac_docs', body); if (dc) dc.onchange = function () { ACC.withDocs = this.checked; ACC.localStamp = Date.now(); acctSave(); toast(this.checked ? 'Documents will be included from the next sync' : 'Documents left out of sync'); };
+        bioOffer($('#bioBox', body));
+      }
+      acctRefresh = function () { if (!document.body.contains(body)) { acctRefresh = null; return; } if (!body.querySelector('input:focus')) draw(); };
+      draw();
+    }, '', { size: 'form' });
+  }
+  function acctBoot() {
+    if (!acctOn()) return;
+    ACC = Account.load();
+    if (ACC && googleReady()) { try { var l = document.createElement('link'); l.rel = 'preconnect'; l.href = 'https://accounts.google.com'; document.head.appendChild(l); } catch (e) { } }
+    if (ACC) showLogin();
+    document.addEventListener('visibilitychange', function () {
+      if (!ACC || !DEK) return;
+      if (document.hidden) { if (ACC.localStamp > (ACC.syncedStamp || 0) && GDrive.hasToken()) { clearTimeout(syncT); syncNow({ auto: true }); } acctHiddenAt = Date.now(); }
+      else if (acctHiddenAt && Date.now() - acctHiddenAt > 30 * 60000) showLogin('Signed out after 30 minutes away');
+    });
+  }
+  var acctHiddenAt = 0;
+
+
+  // ================= 2.13.0: bridge for js/market.js (live bar, Live market screen, extra search engines) =================
+  let liveRepaintAt = 0;
+  function exposeBridge() {
+    window.DP = {
+      yahoo(path) { return WEB ? window.WebNet.get(`https://query1.finance.yahoo.com${path}`, { ttl: 0 }) : yahoo(path); },
+      get(url, o) { return WEB ? window.WebNet.get(url, Object.assign({ ttl: 0 }, o || {})) : httpGet(url); },
+      // 2.16.0: the user's own relay (relay/worker.js) from an unlocked NSE / Breeze / BSE key, for NCDEX / IBJA pages
+      relay() { if (!WEB) return null; const k = liveKeys().filter(x => x.provider !== 'custom' && /^https:\/\//i.test(x.relayUrl || '') && x.relayToken)[0]; return k ? { url: String(k.relayUrl).replace(/\/+$/, ''), token: k.relayToken } : null; },
+      toast, openSheet, esc, setTab,
+      openSearch(q, eng) { return openGlobalSearch(q || '', eng || 'all'); },
+      heldSymbols() { return stockSymbols(); },
+      isHeld(ys) { return stockSymbols().indexOf(ys) >= 0; },
+      heldQuotes() {
+        const nm = {};
+        S.holdings.forEach(h => { if (h.type === 'stock' && h.symbol) { const k = C.yahooSymbol(h.symbol, h.exchange); if (!nm[k]) nm[k] = C.stockLabel ? C.stockLabel(h) : h.symbol; } });
+        return stockSymbols().map(ys => { const q = CACHE.quotes[ys]; return q && isFinite(q.price) && q.prevClose > 0 ? { sym: ys, name: nm[ys] || ys, price: q.price, pct: (q.price - q.prevClose) / q.prevClose * 100 } : null; }).filter(Boolean);
+      },
+      openHolding(ys) {
+        const h = S.holdings.filter(x => x.type === 'stock' && x.symbol && C.yahooSymbol(x.symbol, x.exchange) === ys)[0];
+        if (!h) return;
+        while (sheetStack.length) closeTop();
+        openHolding(h.id);
+      },
+      // live prices for the stocks you hold flow into the same cache the portfolio uses, then the open screen repaints
+      applyQuotes(m, syms) {
+        const mine = {}; stockSymbols().forEach(s => { mine[s] = 1; });
+        let n = 0;
+        (syms || Object.keys(m)).forEach(s => { if (mine[s] && m[s] && isFinite(m[s].price)) { const q = Object.assign({}, m[s]); delete q.series; applySparkQuote(s, q); n++; } });
+        if (!n) return;
+        CACHE.lastRefresh = Date.now(); saveCache();
+        const t = Date.now();
+        const typing = document.activeElement && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
+        if (t - liveRepaintAt > 8000 && !sheetStack.length && !typing && !document.hidden && /^(dashboard|stocks|holdings)$/.test(tab)) { liveRepaintAt = t; render(true); }
+      }
+    };
+  }
+
   function boot() {
-    load(); applyTheme(); applyLayout(); bindFab(); setTimeout(purgeTrash, 5000);
+    load(); applyTheme(); applyLayout(); bindFab(); bindOverflowMenu();
+    window.addEventListener('pagehide', flushUi); document.addEventListener('visibilitychange', function () { if (document.hidden) flushUi(); }); setTimeout(purgeTrash, 5000); setTimeout(function () { ensureMfCodes(); }, 2500);
+    document.addEventListener('click', function (e) {
+      var tile = e.target && e.target.closest && e.target.closest('.qtile, [data-tab], [data-navroute], .nav-route, .drawer-nav button, .fund-sections button, .candle-types button, .menu-row, .bottom-nav button, .nav-rail button, .nav-rudder button');
+      if (!tile || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      tile.classList.remove('menu-tile-click');
+      void tile.offsetWidth;
+      tile.classList.add('menu-tile-click');
+      tile.addEventListener('animationend', function () { tile.classList.remove('menu-tile-click'); }, { once: true });
+      setTimeout(function () { tile.classList.remove('menu-tile-click'); }, 320);
+    });
+    document.addEventListener('click', function (e) { var b = e.target && e.target.closest && e.target.closest('[data-mspick]'); if (b) { e.preventDefault(); chooseMfScheme(b.getAttribute('data-mspick')); return; } var u = e.target && e.target.closest && e.target.closest('[data-msuse]'); if (u) { e.preventDefault(); var k = u.getAttribute('data-msuse'), sg = ((CACHE.msTry || {})[k] || {}).suggest; if (sg) { rememberMfCode(k, sg.code, sg.name, 'user'); save(); toast('Saved: ' + sg.name); render(true); refreshAll(); } } });
     var sp = $('#splash'); if (sp) { sp.onclick = function () { hideSplash(true); }; }
-    $$('#bottomNav [data-bn]').forEach(function (b) { b.onclick = function () { var t = b.getAttribute('data-bn'); while (sheetStack.length) closeTop(); if (t === 'menu') { if (document.body.classList.contains('drawer-open')) closeDrawer(); else openDrawer(); return; } closeDrawer(); setTab(t); }; });
+    $$('#bottomNav [data-bn]').forEach(function (b) { b.onclick = function () { var t = b.getAttribute('data-bn'); if (t === 'menu') { openNavSheet(); return; } closeDrawer(); setTab(t); }; });
+    $$('#navRudder [data-rd]').forEach(function (b) { b.onclick = function () { var t = b.getAttribute('data-rd'); if (t === 'menu') { openNavSheet(); return; } while (sheetStack.length) closeTop(); setTab(t); }; });
+    var nrl = $('#navRail'); if (nrl) nrl.onclick = function (e) { var b = e.target.closest('[data-navroute]'); if (!b) return; while (sheetStack.length) closeTop(); setTab(b.getAttribute('data-navroute')); };
     var dx = $('#drawerExit'); if (dx) dx.onclick = function () { closeDrawer(); askExit(); };
     if (S.settings.dashAlloc) dashAlloc = S.settings.dashAlloc;
     if (S.settings.heatMode === 'pnl') heatMode = 'pnl';
     if (S.settings.heatScope === 'all') heatScope = 'all';
     $$('#tabbar button').forEach(function (b) { b.onclick = function () { while (sheetStack.length) closeTop(); if (drawerIsOverlay()) closeDrawer(); setTab(b.getAttribute('data-tab')); }; });
     initSidePanel();
-    $('#menuBtn').onclick = function () { if (document.body.classList.contains('drawer-open')) closeDrawer(); else openDrawer(); };
+    $('#menuBtn').onclick = function () { if (document.body.classList.contains('drawer-open')) closeDrawer(); else openPrimaryNav(); };
+    $('#drawerMenuMode').onclick = function () { setDrawerMenuMode(!drawerGridMode); };
+    var navFab = $('#navFab'); if (navFab) navFab.onclick = function (e) { e.stopPropagation(); openNavFabMenu(); };
+    var navFabMenu = $('#navFabMenu'); if (navFabMenu) navFabMenu.onclick = function (e) {
+      var b = e.target.closest('[data-navroute]'); if (!b) return;
+      var destination = b.getAttribute('data-navroute'); closeNavFabMenu(); setTab(destination);
+    };
     $('#drawerClose').onclick = closeDrawer;
+    var stg = $('#sideToggle'); if (stg) stg.onclick = function () { toggleSideRail(); };
+    syncSideToggle();
+    var ssb = $('#sideScopeBtn'); if (ssb) ssb.onclick = function () { if (document.documentElement.classList.contains('side-rail')) toggleSideRail(false); var open = !document.body.classList.contains('side-scope-open'); document.body.classList.toggle('side-scope-open', open); ssb.setAttribute('aria-expanded', String(open)); };
+    $$('#tabbar [data-tab]').forEach(function (b) { var l = $('span', b); if (l && !b.title) b.title = l.textContent; });
     $('#scrim').onclick = closeDrawer;
-    $('#drawerVer').textContent = 'Dugar Portfolio ' + APP_VERSION + (WEB ? ' · web' : '');
+    $('#drawerVer').textContent = APP_NAME + ' ' + APP_VERSION + (WEB ? ' · web' : '');
     // swipe the drawer closed
     var dx0 = null, drw = $('#drawer');
     drw.addEventListener('touchstart', function (e) { dx0 = e.touches[0].clientX; }, { passive: true });
     drw.addEventListener('touchend', function (e) { if (dx0 !== null && dx0 - ((e.changedTouches[0] || {}).clientX || dx0) > 60 && drawerIsOverlay()) closeDrawer(); dx0 = null; });
     $('#btnRefresh').onclick = function () { if (tab === 'news') { CACHE.news = {}; renderNews($('#main')); } refreshAll({ force: true }); };
     $('#memberChip').onclick = chooseMember;
+    var bs = $('#btnSearch'); if (bs) bs.onclick = function () { openGlobalSearch(); };
+    var dsr = $('#drawerSearch'); if (dsr) dsr.onclick = function () { openGlobalSearch(); };
+    document.addEventListener('keydown', function (e) { var t = e.target, typing = t && (/^(input|textarea|select)$/i.test(t.tagName) || t.isContentEditable); if (appLocked) return; if (((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K')) || (e.key === '/' && !typing && !sheetStack.length)) { e.preventDefault(); openGlobalSearch(); } });
     if (window.matchMedia) { var mq = window.matchMedia('(prefers-color-scheme: dark)'); if (mq.addEventListener) mq.addEventListener('change', applyTheme); }
     setupPTR();
     var wasWide = isWide(), rzT;
-    window.addEventListener('resize', function () { clearTimeout(rzT); rzT = setTimeout(function () { var w = isWide(); if (w !== wasWide) { wasWide = w; closeDrawer(); render(true); } else if (tab === 'dashboard' || tab === 'reports') render(true); }, 200); });
-    document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && (sheetStack.length || $('.modal-bg') || document.body.classList.contains('drawer-open'))) window.__onBack(); });
+    // 2.13.0: only a real width change re-renders; phones fire height-only resizes while scrolling (address bar,
+    // keyboard), which used to rebuild the whole dashboard again and again and made the app feel stuck.
+    var lastW = window.innerWidth;
+    window.addEventListener('resize', function () { clearTimeout(rzT); rzT = setTimeout(function () { var w = isWide(), vw = window.innerWidth; if (w !== wasWide) { wasWide = w; lastW = vw; closeDrawer(); render(true); } else if (Math.abs(vw - lastW) > 40 && (tab === 'dashboard' || tab === 'reports')) { lastW = vw; render(true); } }, 200); });
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && (sheetStack.length || $('.modal-bg') || document.body.classList.contains('drawer-open') || ($('#overflowMenu') && !$('#overflowMenu').hidden))) window.__onBack(); });
     var qt = (location.search.match(/[?&]tab=(\w+)/) || [])[1];
-    if (qt && /^(dashboard|holdings|stocks|mfs|fds|reports|news|import|settings|family|analysis|profiles|docs|apikeys)$/.test(qt)) tab = qt;
+    if (qt && /^(dashboard|holdings|stocks|fundamentals|stockanalysis|mfs|fds|sgbs|bonds|reports|signals|news|import|settings|family|analysis|profiles|docs|apikeys|downloads|themes|candles|reminders)$/.test(qt)) tab = qt;
+    else { var lt = ''; try { lt = sessionStorage.getItem('b2_tab') || ''; } catch (e) { } if (lt && /^(dashboard|holdings|stocks|fundamentals|stockanalysis|mfs|fds|sgbs|bonds|reports|signals|news|import|settings|family|analysis|profiles|docs|apikeys|downloads|themes|candles|reminders)$/.test(lt)) tab = lt; } // 2.19.7: stay on the same screen after a reload
     setTab(tab); renderDrawerScope(); renderInstallTop();
-    showAppLock(); // 2.6: optional lock when the app opens (PIN always works, fingerprint optional)
-    hideSplash();
+    acctBoot(); // 2.9.0: account sign-in screen when this device has an account
+    hideSplash(false, showAppLock); // show the app PIN / fingerprint prompt only after the opening screen
     document.addEventListener('click', function (e) { var b = e.target && e.target.closest && e.target.closest('[data-act="unlockkeys"]'); if (b) { e.preventDefault(); unlockKeys(function () { refreshAll({ force: true }); }); } });
     if (/[?&]code=/.test(location.search)) setTimeout(finishDropboxAuth, appLocked ? 0 : 300);
     setupBack();
     setTimeout(notifyDueFds, 2500);
     document.addEventListener('visibilitychange', function () { if (!document.hidden) notifyDueFds(); });
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) processMfSips(false); });
+    setTimeout(function () { processMfSips(false); }, 3500);
     var du = $('#drawerUpdate'); if (du) du.onclick = function () { if (drawerIsOverlay()) closeDrawer(); if (updateInfo) openUpdateSheet(); else checkForUpdate(true); };
     renderUpdateBadge();
     var lastChk = +(localStorage.getItem('fp_upd_check') || 0);
     setTimeout(function () { checkForUpdate(false); }, 4000);
     document.addEventListener('visibilitychange', function () { if (!document.hidden && Date.now() - (+(localStorage.getItem('fp_upd_check') || 0)) > 6 * 3600000) checkForUpdate(false); });
     var stale = !CACHE.lastRefresh || Date.now() - CACHE.lastRefresh > 60000;
+    exposeBridge();
     if (stale) refreshAll();
+    setTimeout(function () { loadScript('js/market.js').then(function () { window.Market.init(window.DP); }, function () { }); }, 1200);
     setTimeout(function () { resolveStockNames().catch(function () { }); }, 3000);
     setInterval(function () {
       updateHeader();
+      if (Date.now() - sipLastCheckAt >= 3600000) processMfSips(false);
       if (S.settings.autoRefresh && C.isMarketOpen() && !document.hidden) refreshAll();
     }, 60000);
     document.addEventListener('visibilitychange', function () {
@@ -5814,6 +9107,66 @@
     if (!s || (p && C.personKey(s) === C.personKey(p.name))) s = m.broker ? brokerShort(m.broker) : 'Main account';
     return s;
   }
+  // 2.11.0: broker / platform of a fund and demat ids of a sub-folder
+  function mfPlatformOf(h) { return C.mfPlatform(h, member(h.memberId)); }
+  function platformGroups(rows) {
+    var by = {}, out = [];
+    rows.forEach(function (r) {
+      var k = mfPlatformOf(r.h) || '__none', g = by[k];
+      if (!g) { g = by[k] = { key: k, label: k === '__none' ? 'Broker not set' : k, n: 0, inv: 0, val: 0, rows: [], people: [] }; out.push(g); }
+      g.n++; g.inv += r.invested; g.val += r.value; g.rows.push(r);
+      var m = member(r.memberId), p = m && person(m.personId); if (p && g.people.indexOf(p.name) < 0) g.people.push(p.name);
+    });
+    return out.sort(function (a, b) { return b.val - a.val; });
+  }
+  function dematOf(m) { return m && m.dpId ? { dpId: m.dpId, clientId: m.dpClientId || '', depository: m.depository || (/^IN/i.test(m.dpId) ? 'NSDL' : 'CDSL'), boId: m.boid || '' } : null; }
+  // in-app: DP ID shown in full (it names the depository participant), client ID masked to the last 4 with tap to reveal
+  function dematHtml(m, opts) {
+    opts = opts || {};
+    var d = dematOf(m);
+    if (!d) return opts.empty === false ? '' : '<span class="dm-line dm-none">🆔 DP ID / Client ID not added</span>';
+    return '<span class="dm-line">🆔 <b>' + esc(d.depository) + '</b> · DP ID ' + esc(d.dpId) + ' · Client ID ' + (d.clientId ? maskedHtml(d.clientId) : '<span class="muted">—</span>') + (m.clientId && opts.ucc !== false ? ' · Trading code ' + maskedHtml(m.clientId) : '') + '</span>';
+  }
+  function showDemat(m) { return !!m && (!!m.dpId || (needsDemat(m) && m.kind === 'demat')); }
+  function needsDemat(m) { return !!m && m.kind !== 'fd' && m.kind !== 'other' && C.brokerCanon(m.broker) !== 'Bank/FD'; }
+  function dematFieldsHtml(m) {
+    var d = dematOf(m) || { dpId: m.dpId || '', clientId: m.dpClientId || '' };
+    return '<div class="section-title">Demat account (DP ID &amp; Client ID)</div>' +
+      '<div class="grid2">' + fld('DP ID', inp('dm_dp', d.dpId, 'text', 'autocapitalize="characters" autocomplete="off" placeholder="IN300214 or 12081600"')) + fld('Client ID (demat)', inp('dm_cl', d.clientId, 'text', 'inputmode="numeric" autocomplete="off" placeholder="8 digits"')) + '</div>' +
+      fld('Trading / UCC code (broker login, optional)', inp('dm_ucc', m.clientId || '', 'text', 'autocapitalize="characters" autocomplete="off" placeholder="e.g. R123456"')) +
+      '<div class="hint dm-hint" id="dm_hint"></div>' +
+      // 2.14.2: account details as printed on the DP holding statement (filled on import when empty)
+      '<div class="section-title">Account holder details</div>' +
+      fld('DP / depository participant', inp('dm_dpname', m.dpName || '', 'text', 'autocomplete="off" placeholder="e.g. Mehta Equities Private Limited"')) +
+      '<div class="grid2">' + fld('Holder type', inp('dm_htype', m.holderType || '', 'text', 'autocomplete="off" placeholder="Individual / Resident"')) + fld('Account status', inp('dm_status', m.accountStatus || '', 'text', 'autocomplete="off" placeholder="Active"')) + '</div>' +
+      '<div class="grid2">' + fld('Second holder', inp('dm_h2', m.secondHolder || '', 'text', 'autocomplete="off"')) + fld('Third holder', inp('dm_h3', m.thirdHolder || '', 'text', 'autocomplete="off"')) + '</div>' +
+      '<div class="grid2">' + fld('Nominee registered', '<select id="dm_nom"><option value="">—</option>' + ['Yes', 'No'].map(function (o) { return '<option' + (m.nominee === o ? ' selected' : '') + '>' + o + '</option>'; }).join('') + '</select>') + fld('Branch', inp('dm_branch', m.branch || '', 'text', 'autocomplete="off"')) + '</div>' +
+      fld('Holdings as on (last statement)', inp('dm_asof', m.stmtAsOn || '', 'text', 'autocomplete="off" placeholder="dd/mm/yyyy"'));
+  }
+  var DEMAT_EXTRA = [['dm_dpname', 'dpName'], ['dm_htype', 'holderType'], ['dm_status', 'accountStatus'], ['dm_h2', 'secondHolder'], ['dm_h3', 'thirdHolder'], ['dm_nom', 'nominee'], ['dm_branch', 'branch'], ['dm_asof', 'stmtAsOn']];
+  function bindDematFields(body) {
+    var hint = $('#dm_hint', body); if (!hint) return;
+    function upd() {
+      var dp = $('#dm_dp', body).value, cl = $('#dm_cl', body).value;
+      if (!dp.trim() && !cl.trim()) { hint.innerHTML = 'NSDL: DP ID “IN” + 6 digits and an 8-digit Client ID. CDSL: 16-digit BO ID (paste it in DP ID: it is split into DP ID + Client ID). Shown on the CDSL / NSDL statement, CAS or the broker\'s profile page.'; hint.className = 'hint dm-hint'; return; }
+      var r = C.dematFields(dp, cl);
+      hint.className = 'hint dm-hint' + (r.warn ? ' warn-t' : ' gain');
+      hint.innerHTML = (r.depository ? '<b>' + r.depository + '</b> detected' : 'Depository not recognised') + (r.valid ? ' · BO ID ' + esc(r.boId) : '') + (r.warn ? ' · ⚠ ' + esc(r.warn) + ' (saved anyway)' : '');
+    }
+    $('#dm_dp', body).oninput = upd; $('#dm_cl', body).oninput = upd;
+    $('#dm_dp', body).onblur = function () { var r = C.parseDemat(this.value); if (r && r.valid && !$('#dm_cl', body).value.trim()) { this.value = r.dpId; $('#dm_cl', body).value = r.clientId; upd(); } };
+    upd();
+  }
+  function readDematFields(body) { var g = function (id) { var e = $('#' + id, body); return e ? e.value.trim() : null; }; if (g('dm_dp') === null) return null; var v = { dp: g('dm_dp'), cl: g('dm_cl'), ucc: g('dm_ucc'), extra: {} }; DEMAT_EXTRA.forEach(function (f) { var x = g(f[0]); if (x !== null) v.extra[f[1]] = x; }); return v; }
+  function applyDemat(m, v) {
+    if (!v) return;
+    var r = C.dematFields(v.dp, v.cl);
+    if (!v.dp && !v.cl) { delete m.dpId; delete m.dpClientId; delete m.depository; delete m.boid; }
+    else { m.dpId = r.dpId; m.dpClientId = r.clientId; if (r.depository) m.depository = r.depository; else delete m.depository; if (r.valid) m.boid = r.boId; }
+    if (v.ucc !== null && v.ucc !== undefined) { if (v.ucc) m.clientId = v.ucc.toUpperCase(); else delete m.clientId; }
+    Object.keys(v.extra || {}).forEach(function (k) { if (v.extra[k]) m[k] = v.extra[k]; else delete m[k]; });
+  }
+  function idNorm(v) { var r = C.parseDemat(v); return r && r.valid ? r.boId : String(v || '').replace(/\s+/g, '').toUpperCase(); }
   function folderPath(m) { var p = person(m.personId); return (p ? p.name + ' › ' : '') + folderLabel(m, p); }
   function isTradable(h) { return h.type === 'stock' || h.type === 'mf'; }
   function srcKey(s) { return C.brokerCanon(s) || ''; }
@@ -5894,7 +9247,7 @@
     if (!m.fromName && src) m.fromName = src.name;
     if (src && C.personKey(m.name) === C.personKey(src.name)) m.name = src.name + (m.broker ? ' · ' + brokerShort(m.broker) : '');
     uniqueFolderName(m, dstPid, src ? src.name : '');
-    m.personId = dstPid;
+    m.personId = dstPid; delete m.unassigned; // 2.19.4
     if (memberFilter === mid) personFilter = '';
   }
   function opRemovePerson(pid, aliasTo) {
@@ -5910,6 +9263,12 @@
       fs.forEach(function (m) { opMoveFolder(m.id, dstPid); });
       opRemovePerson(pid, dstPid);
       return moveDocs(pid, dstPid, rec);
+    }
+    if (mode === 'loose') { // 2.19.4: keep sub-folders and holdings, not under a name (Check accounts › Assign later)
+      fs.forEach(function (m) { if (!m.fromName && p) m.fromName = p.name; m.personId = ''; m.unassigned = true; });
+      if (ids.indexOf(memberFilter) >= 0) memberFilter = '';
+      opRemovePerson(pid);
+      return trashDocs(pid, rec);
     }
     S.holdings = S.holdings.filter(function (h) { return ids.indexOf(h.memberId) < 0; });
     S.members = S.members.filter(function (m) { return ids.indexOf(m.id) < 0; });
@@ -5983,12 +9342,13 @@
       var pk = keyOf(p), fs = personFolders(p.id), rec = { p: p, folders: [], flags: [], value: 0, candidates: [] };
       var labels = {}; fs.forEach(function (m) { var l = C.personKey(folderLabel(m, p)); labels[l] = (labels[l] || 0) + 1; });
       fs.forEach(function (m) {
-        var hs = hBy[m.id] || [], counts = { stock: 0, mf: 0, fd: 0, other: 0 };
+        var hs = hBy[m.id] || [], counts = { stock: 0, mf: 0, fd: 0, sgb: 0, bond: 0, other: 0 };
         hs.forEach(function (h) { counts[C.viewClass(h)]++; });
         var f = { m: m, label: folderLabel(m, p), counts: counts, n: hs.length, flags: [], sources: folderSources(m.id), value: 0 };
         if (withValues) { f.value = C.summarize(S, ctx(), { memberId: m.id }).value; rec.value += f.value; }
         if (!hs.length) f.flags.push({ k: 'empty', t: 'Empty folder' });
         if (!m.broker && m.kind !== 'other') f.flags.push({ k: 'nobroker', t: 'No broker tag' });
+        if (needsDemat(m) && !m.dpId && (counts.stock || m.kind === 'demat')) f.flags.push({ k: 'nodp', t: 'DP ID / Client ID not added' });
         if (labels[C.personKey(f.label)] > 1) f.flags.push({ k: 'dup', t: 'Duplicate name' });
         var sk = Object.keys(f.sources).filter(function (k) { return k; });
         if (sk.length > 1) f.flags.push({ k: 'mixed', t: 'Holdings from ' + sk.length + ' brokers: ' + sk.map(function (k) { return brokerShort(k) + ' ' + f.sources[k]; }).join(', ') });
@@ -5999,7 +9359,7 @@
           if (q.id === p.id) return; var qk = keyOf(q);
           if (qk.length >= 5 && nk.indexOf(qk) >= 0 && (nk.indexOf(pk) < 0 || (qk.length > pk.length && qk.indexOf(pk) >= 0))) f.flags.push({ k: 'other', t: 'Name looks like ' + q.name, pid: q.id });
         });
-        out.issues += f.flags.filter(function (x) { return x.k !== 'settag'; }).length + (f.flags.some(function (x) { return x.k === 'settag'; }) && !f.flags.some(function (x) { return x.k === 'nobroker'; }) ? 1 : 0);
+        out.issues += f.flags.filter(function (x) { return x.k !== 'settag' && x.k !== 'nodp'; }).length + (f.flags.some(function (x) { return x.k === 'settag'; }) && !f.flags.some(function (x) { return x.k === 'nobroker'; }) ? 1 : 0);
         rec.folders.push(f);
       });
       if (!fs.length) { rec.flags.push({ k: 'nofolder', t: 'No sub-folders yet' }); out.issues++; }
@@ -6016,6 +9376,10 @@
     });
     out.issues += out.orphanHoldings.length ? 1 : 0;
     out.issues += out.orphanFolders.length;
+    // 2.19.4: duplicate holdings (same person, holding and broker) and stray single-word names
+    out.dups = window.DataCheck ? DataCheck.findDuplicates(S, { canon: C.brokerCanon, ok: S.dupOk || [] }) : [];
+    out.strays = window.DataCheck ? DataCheck.strayNames(S.persons || []) : [];
+    out.issues += out.dups.length + out.strays.length;
     return out;
   }
   function issueCount() { try { return accountsAudit(false).issues; } catch (e) { return 0; } }
@@ -6047,7 +9411,7 @@
   // ---- UI: sub-folder name + broker (rename "Bank" -> "ICICI" in one step) ----
   function editSubFolder(mid) {
     var m = member(mid); if (!m) return;
-    var p = person(m.personId), broker = C.brokerCanon(m.broker) || '', lbl0 = folderLabel(m, p), touched = false;
+    var p = person(m.personId), broker = C.brokerCanon(m.broker) || '', lbl0 = folderLabel(m, p), touched = false, dmv = null;
     openSheet('Sub-folder · ' + (p ? p.name : ''), function (body) {
       var tagged = function (b) { return S.holdings.filter(function (h) { return h.memberId === mid && isTradable(h) && (!h.source || h.source === 'Manual' || (m.broker && C.sameSource(h.source, m.broker))) && !(b && C.sameSource(h.source, b)); }).length; };
       function draw() {
@@ -6056,19 +9420,21 @@
         x += fld('Name shown under ' + esc(p ? p.name : 'the main name'), inp('sf_name', $('#sf_name', body) ? $('#sf_name', body).value : lbl0, 'text', 'autocomplete="off" placeholder="e.g. Kotak, ICICI, Mehta"'));
         x += '<p class="hint" style="margin-top:-6px">Statements from ' + esc(broker ? brokerShort(broker) : 'this broker') + ' for ' + esc(p ? p.name : 'this name') + ' will update this sub-folder.</p>';
         x += fld('Main name', personSelectHtml('sf_person', '', m.personId));
+        if (needsDemat(m) || m.dpId || (broker && brokerTag(broker) && brokerTag(broker)[2] !== 'fd')) x += dematFieldsHtml(dmv ? Object.assign({}, dmv.extra || {}, { dpId: dmv.dp, dpClientId: dmv.cl, clientId: dmv.ucc }) : m);
         if (nRe) x += '<label class="row check-row"><input type="checkbox" id="sf_retag" checked> <span>Re-tag ' + nRe + ' holding' + (nRe > 1 ? 's' : '') + ' here as ' + esc(brokerShort(broker)) + ' <small class="muted">(so the next ' + esc(brokerShort(broker)) + ' statement updates them instead of adding copies)</small></span></label>';
         x += '<button class="btn block" id="sf_save" type="button">Save</button>';
         body.innerHTML = x;
+        bindDematFields(body);
         $('#sf_name', body).oninput = function () { touched = true; };
         $$('[data-bk]', body).forEach(function (b) {
           b.onclick = function () {
             var nb = b.getAttribute('data-bk'), cur = $('#sf_name', body).value.trim();
             if (!touched || !cur || cur === lbl0 || cur === 'Main account' || BROKER_TAGS.some(function (t) { return t[1] === cur; })) { $('#sf_name', body).value = brokerTag(nb) ? brokerTag(nb)[1] : nb; }
-            broker = nb; var keep = $('#sf_name', body).value; draw(); $('#sf_name', body).value = keep;
+            broker = nb; var keep = $('#sf_name', body).value; dmv = readDematFields(body); draw(); $('#sf_name', body).value = keep;
           };
         });
         $('#sf_save', body).onclick = function () {
-          var nm = $('#sf_name', body).value.trim().replace(/\s+/g, ' '), dst = $('#sf_person', body).value, retag = $('#sf_retag', body) && $('#sf_retag', body).checked;
+          var nm = $('#sf_name', body).value.trim().replace(/\s+/g, ' '), dst = $('#sf_person', body).value, retag = $('#sf_retag', body) && $('#sf_retag', body).checked, dmIn = readDematFields(body);
           if (!nm) return toast('Enter a name');
           closeTop();
           doChange('Edit sub-folder', function () {
@@ -6079,6 +9445,7 @@
               m.broker = C.brokerCanon(broker); var t = brokerTag(broker); if (t && (t[2] !== 'demat' || m.kind === 'fd' || m.kind === 'mf')) m.kind = t[2];
             }
             if (dp && dp.id !== m.personId) opMoveFolder(mid, dp.id);
+            applyDemat(m, dmIn);
             m.name = dp && C.personKey(nm).indexOf(C.personKey(dp.name)) < 0 ? dp.name + ' · ' + nm : nm;
           }, 'Saved ' + nm);
         };
@@ -6121,26 +9488,38 @@
   }
 
   // ---- UI: delete profile / sub-folder ----
-  function deleteProfileFlow(pid) {
+  // 2.19.4: "Delete name": move the holdings to another name, keep them not under a name, or delete them. Confirm + Undo.
+  function deleteProfileFlow(pid, suggestDst) {
     var p = person(pid); if (!p) return;
     var fs = personFolders(pid), ids = fs.map(function (m) { return m.id; });
     var nh = S.holdings.filter(function (h) { return ids.indexOf(h.memberId) >= 0; }).length;
     var others = (S.persons || []).filter(function (o) { return o.id !== pid; });
-    var mode = others.length && (fs.length || nh) ? 'move' : 'all';
-    openSheet('Delete profile · ' + p.name, function (body) {
+    if (!suggestDst) { var st = window.DataCheck ? DataCheck.strayNames(S.persons).filter(function (r) { return r.id === pid; })[0] : null; if (st && st.like.length) suggestDst = st.like[0].id; }
+    var mode = others.length && (fs.length || nh) ? 'move' : (fs.length || nh ? 'loose' : 'all');
+    var dstSel = suggestDst || '';
+    openSheet('Delete name · ' + p.name, function (body) {
       function draw(nd) {
         var x = '<div class="card soft"><b>' + esc(p.name) + '</b><div class="hint">' + fs.length + ' sub-folder' + (fs.length === 1 ? '' : 's') + ' · ' + nh + ' holding' + (nh === 1 ? '' : 's') + ' · ' + C.fmtINR(C.summarize(S, ctx(), { memberIds: ids }).value, 0) + ' · <span id="dp_docs">' + (nd === undefined ? '…' : nd) + '</span> document(s)</div></div>';
-        if (others.length) x += '<label class="radio-card' + (mode === 'move' ? ' on' : '') + '"><input type="radio" name="dp_m" value="move"' + (mode === 'move' ? ' checked' : '') + '> <span class="grow"><b>Move its sub-folders, holdings and documents to</b>' + personSelectHtml('dp_dst', pid, '') + '<small>They become sub-folders there. Future statements with the old name still land in them.</small></span></label>';
-        x += '<label class="radio-card danger' + (mode === 'all' ? ' on' : '') + '"><input type="radio" name="dp_m" value="all"' + (mode === 'all' ? ' checked' : '') + '> <span class="grow"><b>Delete everything</b><small>Sub-folders, holdings, profile details and documents.</small></span></label>';
+        x += '<p class="hint">What should happen to ' + esc(p.name) + '\'s holdings?</p>';
+        if (others.length) x += '<label class="radio-card' + (mode === 'move' ? ' on' : '') + '"><input type="radio" name="dp_m" value="move"' + (mode === 'move' ? ' checked' : '') + '> <span class="grow"><b>Move them to another name</b>' + personSelectHtml('dp_dst', pid, dstSel) + '<small>Sub-folders, holdings and documents move there. Future statements with the old name still land in them.</small></span></label>';
+        if (fs.length || nh) x += '<label class="radio-card' + (mode === 'loose' ? ' on' : '') + '"><input type="radio" name="dp_m" value="loose"' + (mode === 'loose' ? ' checked' : '') + '> <span class="grow"><b>Keep them, not under a name</b><small>Holdings stay (still counted in Whole family) and show as "Not under a name" in Check accounts, where you can assign them later. Documents of this name go to the bin (Undo brings them back).</small></span></label>';
+        x += '<label class="radio-card danger' + (mode === 'all' ? ' on' : '') + '"><input type="radio" name="dp_m" value="all"' + (mode === 'all' ? ' checked' : '') + '> <span class="grow"><b>Delete the holdings too</b><small>Sub-folders, holdings, profile details and documents.</small></span></label>';
         x += '<p class="hint">A copy is kept first: tap Undo right after, or Menu › Manage profiles › Undo last change.</p>';
         x += '<div class="row gap"><button class="btn ghost grow" id="dp_cancel" type="button">Cancel</button><button class="btn danger grow" id="dp_go" type="button">Delete ' + esc(p.name) + '</button></div>';
         body.innerHTML = x;
-        $$('[name=dp_m]', body).forEach(function (r) { r.onchange = function () { mode = r.value; var d = $('#dp_dst', body), v = d && d.value; draw(nd); if (v && $('#dp_dst', body)) $('#dp_dst', body).value = v; }; });
+        var dd = $('#dp_dst', body); if (dd) dd.onchange = function () { dstSel = dd.value; };
+        $$('[name=dp_m]', body).forEach(function (r) { r.onchange = function () { mode = r.value; var d = $('#dp_dst', body); if (d) dstSel = d.value; draw(nd); }; });
         $('#dp_cancel', body).onclick = function () { closeTop(); };
         $('#dp_go', body).onclick = function () {
           var dst = mode === 'move' && $('#dp_dst', body) ? $('#dp_dst', body).value : '';
-          var run = function () { closeTop(); doChange('Delete profile ' + p.name, function (rec) { return opDeleteProfile(pid, mode, dst, rec); }, mode === 'move' ? p.name + ' moved under ' + person(dst).name : p.name + ' deleted'); };
-          if (mode === 'all') confirmBox('Delete ' + p.name + ' with ' + nh + ' holdings and all documents?', run); else run();
+          if (mode === 'move' && !person(dst)) return toast('Pick the name to move them to');
+          var msg = mode === 'move' ? 'Delete the name ' + p.name + ' and move its ' + nh + ' holding' + (nh === 1 ? '' : 's') + ' to ' + person(dst).name + '?'
+            : mode === 'loose' ? 'Delete the name ' + p.name + ' and keep its ' + nh + ' holding' + (nh === 1 ? '' : 's') + ' not under a name?'
+              : 'Delete ' + p.name + ' with ' + nh + ' holding' + (nh === 1 ? '' : 's') + ' and all documents?';
+          confirmBox(msg, function () {
+            closeTop();
+            doChange('Delete name ' + p.name, function (rec) { return opDeleteProfile(pid, mode, dst, rec); }, mode === 'move' ? p.name + ' deleted · holdings moved to ' + person(dst).name : mode === 'loose' ? p.name + ' deleted · holdings kept, not under a name' : p.name + ' deleted');
+          });
         };
       }
       draw();
@@ -6242,6 +9621,64 @@
     });
   }
 
+  // ---- 2.19.4: duplicate holdings card (Check accounts) ----
+  function dupName(h) { return h.type === 'stock' ? C.stockLabel(h) : (h.name || h.symbol || h.schemeCode || 'Holding'); }
+  function dupQtyText(h) {
+    if (h.type === 'mf') return C.fmtNum(+h.units || 0, 3) + ' units · invested ' + C.fmtINR(+h.invested || 0, 0);
+    var q = +h.qty || 0, a = +h.avgPrice || 0;
+    return C.fmtNum(q, q % 1 ? 3 : 0) + ' × avg ' + C.fmtINR(a, 2) + (h.position === 'short' ? ' · short' : '');
+  }
+  function dupCardHtml(groups) {
+    var rows = {}; C.summarize(S, ctx(), {}).rows.forEach(function (r) { rows[r.id] = r; });
+    var x = '<div class="card ac-warn dc-dups"><h3>🧬 Possible duplicate entries <span class="badge warn">' + groups.length + '</span></h3><p class="hint">The same holding entered more than once for the same name and broker. Choose for each: <b>Merge</b> (quantities added, weighted average cost, earliest buy date kept), <b>Keep both</b> (if they really are separate), or delete one entry. Nothing changes until you confirm, and Undo is available.</p>';
+    groups.forEach(function (g, gi) {
+      var p = person(g.personId), h0 = g.holdings[0];
+      x += '<div class="dc-g"><div class="dc-gh"><b class="grow">' + esc(dupName(h0)) + '</b><small>' + esc(p ? p.name : 'Not under a name') + (g.broker ? ' · ' + esc(brokerShort(g.broker) || g.broker) : ' · no broker') + ' · ' + g.holdings.length + ' entries</small></div>';
+      g.holdings.forEach(function (h) {
+        var m = member(h.memberId), r = rows[h.id];
+        x += '<div class="ac-h dc-row"><span class="grow"><b>' + esc(dupQtyText(h)) + '</b><small>' + esc(m ? folderPath(m) : 'no folder') + (h.folio ? ' · folio ' + esc(h.folio) : '') + ' · bought ' + (h.buyDate ? esc(C.fmtDate(h.buyDate)) : '—') + (h.source ? ' · ' + esc(h.source) : '') + '</small></span><span class="num">' + (r ? C.fmtShort(r.value) : '—') + '</span><button type="button" class="btn sm ghost danger-t" data-dcone="' + gi + '|' + esc(h.id) + '">Delete this</button></div>';
+      });
+      x += '<div class="row gap dc-act"><button type="button" class="btn sm" data-dcmerge="' + gi + '">⇉ Merge</button><button type="button" class="btn sm ghost" data-dckeep="' + gi + '">Keep both</button></div></div>';
+    });
+    return x + '</div>';
+  }
+  function opMergeHoldings(ids) {
+    var hs = ids.map(function (id) { return S.holdings.filter(function (h) { return h.id === id; })[0]; }).filter(Boolean);
+    var plan = DataCheck.mergeHoldings(hs); if (!plan) return null;
+    Object.assign(plan.keep, plan.fields);
+    S.holdings = S.holdings.filter(function (h) { return plan.removeIds.indexOf(h.id) < 0; });
+    return plan;
+  }
+  function bindDupCard(body, groups) {
+    $$('[data-dcmerge]', body).forEach(function (b) {
+      b.onclick = function () {
+        var g = groups[+b.getAttribute('data-dcmerge')]; if (!g) return;
+        var plan = DataCheck.mergeHoldings(g.holdings); if (!plan) return;
+        var f = plan.fields, h = plan.keep, nm = dupName(h);
+        var what = h.type === 'mf' ? C.fmtNum(f.units !== undefined ? f.units : +h.units, 3) + ' units, invested ' + C.fmtINR(f.invested !== undefined ? f.invested : +h.invested, 0)
+          : C.fmtNum(f.qty !== undefined ? f.qty : +h.qty, 3).replace(/\.000$/, '') + ' at average ' + C.fmtINR(f.avgPrice !== undefined ? f.avgPrice : +h.avgPrice, 2);
+        confirmBox('Merge ' + g.holdings.length + ' entries of ' + nm + ' into one: ' + what + (f.buyDate || h.buyDate ? ', bought ' + C.fmtDate(f.buyDate || h.buyDate) : '') + '? It stays in ' + (member(h.memberId) ? folderPath(member(h.memberId)) : 'its folder') + '.', function () {
+          doChange('Merge ' + nm, function () { opMergeHoldings(g.ids); }, nm + ' merged into one entry');
+        });
+      };
+    });
+    $$('[data-dckeep]', body).forEach(function (b) {
+      b.onclick = function () {
+        var g = groups[+b.getAttribute('data-dckeep')]; if (!g) return;
+        doChange('Keep both · ' + dupName(g.holdings[0]), function () { if (!Array.isArray(S.dupOk)) S.dupOk = []; if (S.dupOk.indexOf(g.sig) < 0) S.dupOk.push(g.sig); }, 'Kept as separate entries');
+      };
+    });
+    $$('[data-dcone]', body).forEach(function (b) {
+      b.onclick = function () {
+        var v = b.getAttribute('data-dcone').split('|'), g = groups[+v[0]]; if (!g) return;
+        var h = g.holdings.filter(function (x) { return x.id === v[1]; })[0]; if (!h) return;
+        confirmBox('Delete this entry of ' + dupName(h) + ' (' + dupQtyText(h) + ')? The other ' + (g.holdings.length - 1 === 1 ? 'entry stays' : (g.holdings.length - 1) + ' entries stay') + '.', function () {
+          doChange('Delete duplicate ' + dupName(h), function () { S.holdings = S.holdings.filter(function (x) { return x.id !== h.id; }); }, 'Duplicate entry deleted');
+        });
+      };
+    });
+  }
+
   // ---- Accounts check screen ----
   function openAccountsCheck(focusPid) {
     var onlyIssues = false, firstPid = focusPid || '';
@@ -6256,6 +9693,9 @@
             ov.rows.slice(0, 12).map(function (r) { return '<div class="ac-h"><span class="grow"><b>' + esc(r.type === 'stock' ? C.stockLabel(r.h) : r.name) + '</b><small>' + esc(C.CLASS_LABEL[r.cls] || r.cls) + (r.h.source ? ' · ' + esc(r.h.source) : '') + '</small></span><span class="num">' + C.fmtShort(r.value) + '</span><button type="button" class="btn sm ghost" data-orph1="' + esc(r.id) + '">Move</button></div>'; }).join('') +
             '<button type="button" class="btn sm block mt" id="ac_orph">Reassign all ' + A0.orphanHoldings.length + ' to a sub-folder…</button></div>';
         }
+        if (A0.dups.length) x += dupCardHtml(A0.dups);
+        if (A0.strays.length) x += '<div class="card ac-warn"><h3>👤 Names that look like part of another name <span class="badge warn">' + A0.strays.length + '</span></h3><p class="hint">Single-word names that are also a word of a fuller name, usually a stray duplicate. Move it under the full name, or delete it (you choose what happens to its holdings).</p>' +
+          A0.strays.map(function (r) { var fs2 = personFolders(r.id), ids2 = fs2.map(function (m) { return m.id; }), n2 = S.holdings.filter(function (h) { return ids2.indexOf(h.memberId) >= 0; }).length; return '<div class="ac-h dc-stray"><span class="grow"><b>' + esc(r.name) + '</b><small>looks like ' + r.like.map(function (l) { return esc(l.name); }).join(' / ') + ' · ' + fs2.length + ' sub-folder' + (fs2.length === 1 ? '' : 's') + ' · ' + n2 + ' holding' + (n2 === 1 ? '' : 's') + '</small></span><button type="button" class="btn sm" data-dcunder="' + esc(r.id) + '|' + esc(r.like[0].id) + '">Move under ' + esc(r.like[0].name) + '</button><button type="button" class="btn sm ghost danger-t" data-dcdel="' + esc(r.id) + '|' + esc(r.like[0].id) + '">🗑 Delete name…</button></div>'; }).join('') + '</div>';
         if (A0.orphanFolders.length) x += '<div class="card ac-warn"><h3>⚠ Sub-folders without a main name</h3>' + A0.orphanFolders.map(function (m) { return '<div class="ac-h"><span class="grow"><b>' + esc(m.name) + '</b></span><button type="button" class="btn sm ghost" data-acmove="' + esc(m.id) + '">Assign…</button></div>'; }).join('') + '</div>';
         var list = A0.persons.slice();
         if (firstPid) list.sort(function (a, b) { return (b.p.id === firstPid) - (a.p.id === firstPid); });
@@ -6265,8 +9705,11 @@
           x += '<div class="card ac-p" id="ac_p_' + esc(p.id) + '"><div class="ac-ph"><i class="dot" style="background:' + esc(p.color || '#999') + '"></i><b class="grow">' + esc(p.name) + entityBadge(p) + '</b><span class="num"><b>' + C.fmtShort(rec.value) + '</b></span><button type="button" class="btn sm ghost" data-pact="' + esc(p.id) + '" aria-label="Options for ' + esc(p.name) + '">⋯</button></div>';
           rec.flags.forEach(function (fl) { x += '<div class="ac-flag warn">⚠ ' + esc(fl.t) + ' <button type="button" class="btn sm ghost" data-addsub2="' + esc(p.id) + '">+ Sub-folder</button></div>'; });
           rec.folders.forEach(function (f) {
-            var m = f.m, c = f.counts, parts = [['stock', 'Stocks'], ['mf', 'MF'], ['fd', 'FD'], ['other', 'Other']].filter(function (k) { return c[k[0]]; }).map(function (k) { return k[1] + ' ' + c[k[0]]; });
+            var m = f.m, c = f.counts, parts = [['stock', 'Stocks'], ['mf', 'MF'], ['fd', 'FD'], ['sgb', 'SGB'], ['bond', 'Bonds'], ['other', 'Other']].filter(function (k) { return c[k[0]]; }).map(function (k) { return k[1] + ' ' + c[k[0]]; });
             x += '<div class="ac-f' + (f.flags.length ? ' has-flag' : '') + '"><div class="ac-fh"><span class="ds-tree">└</span><b class="grow">' + esc(f.label) + '</b>' + (m.broker ? '<span class="ac-tag">' + esc(brokerShort(m.broker)) + '</span>' : '<span class="ac-tag warn">no broker</span>') + '<span class="num">' + C.fmtShort(f.value) + '</span></div>';
+            if (showDemat(m)) x += '<div class="ac-dm">' + dematHtml(m) + '</div>';
+            var mfp = S.holdings.filter(function (h) { return h.memberId === m.id && h.type === 'mf'; }).map(mfPlatformOf).filter(function (v, i, a) { return v && a.indexOf(v) === i; });
+            if (mfp.length) x += '<div class="ac-dm">🧺 MF via ' + esc(mfp.join(', ')) + '</div>';
             x += '<div class="ac-fs">' + (parts.length ? parts.join(' · ') : '0 holdings') + ' · ' + (m.lastImport ? 'last import ' + fmtDay(m.lastImport) : 'no import yet') + (C.personKey(m.name) !== C.personKey(f.label) && C.personKey(shortFolderName(m, p)) !== C.personKey(f.label) ? ' · <span class="muted">' + esc(m.name) + '</span>' : '') + '</div>';
             if (f.flags.length) x += '<div class="ac-flags">' + f.flags.map(function (fl) {
               var act = '';
@@ -6275,14 +9718,17 @@
               else if (fl.k === 'other') act = '<button type="button" class="btn sm" data-acto="' + esc(m.id) + '|' + esc(fl.pid) + '">Move to ' + esc((person(fl.pid) || {}).name || '') + '</button>';
               else if (fl.k === 'empty') act = '<button type="button" class="btn sm ghost" data-acdel="' + esc(m.id) + '">Delete</button>';
               else if (fl.k === 'nobroker' || fl.k === 'dup') act = '<button type="button" class="btn sm ghost" data-acedit="' + esc(m.id) + '">Set broker / name</button>';
-              return '<div class="ac-flag ' + (fl.k === 'settag' ? 'info' : 'warn') + '"><span class="grow">' + (fl.k === 'settag' ? 'ℹ ' : '⚠ ') + esc(fl.t) + '</span>' + act + '</div>';
+              else if (fl.k === 'nodp') act = '<button type="button" class="btn sm ghost" data-acedit="' + esc(m.id) + '">Add DP ID</button>';
+              var info = fl.k === 'settag' || fl.k === 'nodp';
+              return '<div class="ac-flag ' + (info ? 'info' : 'warn') + '"><span class="grow">' + (info ? 'ℹ ' : '⚠ ') + esc(fl.t) + '</span>' + act + '</div>';
             }).join('') + '</div>';
-            x += '<div class="ac-act"><button type="button" class="btn sm ghost" data-acedit="' + esc(m.id) + '">✎ Name / broker</button><button type="button" class="btn sm ghost" data-acmove="' + esc(m.id) + '">⤴ Move</button><button type="button" class="btn sm ghost" data-fact="' + esc(m.id) + '" aria-label="More options for ' + esc(f.label) + '">⋯</button></div></div>';
+            x += '<div class="ac-act"><button type="button" class="btn sm ghost" data-acedit="' + esc(m.id) + '">✎ Name / broker / DP ID</button><button type="button" class="btn sm ghost" data-acmove="' + esc(m.id) + '">⤴ Move</button><button type="button" class="btn sm ghost" data-fact="' + esc(m.id) + '" aria-label="More options for ' + esc(f.label) + '">⋯</button></div></div>';
           });
           if (rec.candidates.length) x += '<div class="ac-cand"><div class="ac-cand-h">Not yet linked: entries that look like they belong to ' + esc(p.name) + '</div>' + rec.candidates.map(function (cd) { return '<div class="ac-h"><span class="grow"><b>' + esc(cd.name) + '</b><small>' + esc(cd.sub) + '</small></span><button type="button" class="btn sm" data-aclink="' + cd.kind + '|' + esc(cd.id) + '|' + esc(p.id) + '">Move here</button></div>'; }).join('') + '</div>';
           x += '<button type="button" class="ds-addsub" data-addsub2="' + esc(p.id) + '">+ Sub-folder for ' + esc(p.name) + '</button></div>';
         });
         body.innerHTML = x;
+        bindMasks(body);
         var on = function (sel, fn) { $$(sel, body).forEach(function (b) { b.onclick = function () { fn(b); }; }); };
         $('#ac_only', body).onclick = function () { onlyIssues = !onlyIssues; draw(); };
         $('#ac_manage', body).onclick = function () { openManageProfiles(); };
@@ -6307,6 +9753,9 @@
           if (v[0] === 'p') { var q = person(v[1]); doChange('Move ' + q.name + ' under ' + person(v[2]).name, function (rec) { return mergePersonInto(v[1], v[2], rec.docs); }, q.name + ' is now under ' + person(v[2]).name); }
           else { var m = member(v[1]), from = m.personId; doChange('Move ' + m.name, function () { opMoveFolder(v[1], v[2]); }, 'Moved under ' + person(v[2]).name); afterFolderLeft(from, v[2]); }
         });
+        on('[data-dcdel]', function (b) { var v = b.getAttribute('data-dcdel').split('|'); deleteProfileFlow(v[0], v[1]); });
+        on('[data-dcunder]', function (b) { var v = b.getAttribute('data-dcunder').split('|'), q = person(v[0]), d = person(v[1]); if (!q || !d) return; confirmBox('Move ' + q.name + ' (its sub-folders and holdings) under ' + d.name + '? The name ' + q.name + ' is removed.', function () { doChange('Move ' + q.name + ' under ' + d.name, function (rec) { return mergePersonInto(v[0], v[1], rec.docs); }, q.name + ' is now under ' + d.name); }); });
+        bindDupCard(body, A0.dups);
         if (focusPid) { var el = $('#ac_p_' + focusPid, body); focusPid = ''; if (el && el.scrollIntoView) setTimeout(function () { try { el.scrollIntoView({ block: 'start' }); } catch (e) { } }, 30); }
       }
       entry.refresh = draw; draw();
@@ -6356,8 +9805,278 @@
     }, '', { size: 'wide' });
   }
 
+
+  // ======================= 2.10.0: mutual fund codes from brokers (Angel One 0P0001RK6R) =======================
+  // Codes like 0P0001RK6R are Morningstar ids of mutual funds (Yahoo: 0P0001RK6R.BO). They were saved as stocks and
+  // showed in "Not trading"; load() moves them to mutual funds once (copy kept as fp_state_v1_pre210, Undo in the
+  // Mutual funds screen). The AMFI scheme code comes from the built-in list, the scheme name in the statement, or a
+  // lookup (Yahoo fund name -> mfapi.in search). Unsure ones are picked by the user once and remembered (S.mfCodeMap).
+  var MFC = window.MfCodes;
+  function mfMap() { S.mfCodeMap = S.mfCodeMap || {}; return S.mfCodeMap; }
+  // 2.10.1: a symbol counts as an exchange share only when the last price refresh found a share quote for it
+  function mfListed(h) { if (!CACHE || !CACHE.lastRefresh) return true; var q = (CACHE.quotes || {})[C.yahooSymbol(h.symbol, h.exchange)]; return !!(q && +q.price > 0); }
+  // 2.10.1: every open / Drive load / restore / import / render: any stock holding that is really a mutual fund moves
+  // to Mutual funds (all folders, no one-time flag). The moved stock rows are kept (fp_state_v1_premf) for Undo, and
+  // the first time an untouched copy of the whole data is kept as fp_state_v1_pre210 too. Returns the number moved.
+  function mfReclassify(raw, noSave) {
+    if (!MFC || !S || !S.holdings) return 0;
+    var mg0 = S.settings.mfMig210;
+    if (mg0 && mg0.undone && !S.settings.mfKeep210) {
+      // the 2.10.0 move was undone by hand: leave those holdings as stocks
+      S.settings.mfKeep210 = 1; S.holdings.forEach(function (h) { if (MFC.stockIsMf(h)) h.keepStock = 1; });
+    }
+    if (!S.holdings.some(function (h) { return MFC.stockIsMf(h, mfListed); })) return 0;
+    try { if (!localStorage.getItem(STATE_KEY + '_pre210')) localStorage.setItem(STATE_KEY + '_pre210', raw || JSON.stringify(S)); } catch (e) { }
+    var r = MFC.reclassify(S, mfMap(), mfListed);
+    var prev = []; try { prev = JSON.parse(localStorage.getItem(STATE_KEY + '_premf') || '[]') || []; } catch (e) { prev = []; }
+    var keep = prev.filter(function (h) { return !r.moved.some(function (m) { return m.id === h.id; }); }).concat(r.moved);
+    try { localStorage.setItem(STATE_KEY + '_premf', JSON.stringify(keep)); } catch (e) { }
+    var mg = S.settings.mfMig210 && !S.settings.mfMig210.undone ? S.settings.mfMig210 : { ids: [] };
+    var ids = (mg.ids || []).concat(r.moved.map(function (h) { return h.id; })).filter(function (v, i, a) { return a.indexOf(v) === i; });
+    S.settings.mfMig210 = { at: Date.now(), n: ids.length, ids: ids, dropped: (mg.dropped || []).concat(r.dropped), v: '2.10.1' };
+    if (!noSave) { try { localStorage.setItem(STATE_KEY, JSON.stringify(S)); } catch (e) { } }
+    return r.moved.length;
+  }
+  function rememberMfCode(key, code, name, via) {
+    if (!key || !code) return;
+    mfMap()[key] = { code: String(code), name: name || '', via: via || 'user', at: Date.now() };
+    C.setMfMap(mfMap());
+    S.holdings.forEach(function (h) { if (h.type === 'mf' && MFC.fundKey(h) === key && (!h.schemeCode || via === 'user')) { h.schemeCode = String(code); if (name && (!h.name || h.name.length < 6 || via === 'user' || MFC.isMsCode(h.name))) h.name = name; } });
+  }
+  function mfUnresolved() { var o = {}; if (!MFC) return o; S.holdings.forEach(function (h) { if (h.type === 'mf' && !h.schemeCode) { var k = MFC.fundKey(h); if (k && (h.msId || h.migratedFrom)) (o[k] = o[k] || []).push(h); } }); return o; }
+  var mfCodeJob = null;
+  function msTimed(p, ms) { return Promise.race([p, new Promise(function (res, rej) { setTimeout(function () { rej(new Error('Timeout')); }, ms || 40000); })]); }
+  function msSearch(q) { return q ? msTimed(mfSearchText(q), 40000).then(function (t) { var j = JSON.parse(t); return Array.isArray(j) ? j : []; }).catch(function () { return []; }) : Promise.resolve([]); }
+  // fund name of a Morningstar code from Yahoo: search "<code>.BO", then "<code>", then the chart's longName
+  function msYahooName(code) {
+    function fromSearch(q) {
+      return msTimed(yahoo('/v1/finance/search?q=' + encodeURIComponent(q) + '&quotesCount=5&newsCount=0'), 60000).then(function (t) {
+        var j = JSON.parse(t), qs = j.quotes || [], x = qs.filter(function (y) { return String(y.symbol || '').toUpperCase().indexOf(code) === 0; })[0];
+        return x ? (x.longname || '') : '';
+      }).catch(function () { return ''; });
+    }
+    return fromSearch(code + '.BO').then(function (n) { return n || fromSearch(code); }).then(function (n) {
+      return n || msTimed(yahoo('/v8/finance/chart/' + encodeURIComponent(code + '.BO') + '?range=1d&interval=1d'), 60000).then(function (t) { var m = ((JSON.parse(t).chart || {}).result || [])[0]; m = m && m.meta || {}; return m.longName || ''; }).catch(function () { return ''; });
+    }).then(function (n) { return n && !MFC.isMsCode(n) ? n : ''; });
+  }
+  // name -> mfapi.in scheme (full query, then AMC + first words); returns pickScheme result or null
+  function msMatch(nm) {
+    return msSearch(MFC.searchQuery(nm)).then(function (r) {
+      var p = MFC.pickScheme(r, nm); if (p && p.sure) return p;
+      return msSearch(MFC.simpleQuery(nm)).then(function (r2) { var p2 = MFC.pickScheme(r2, nm); return (p2 && (p2.sure || !p || p2.score > p.score)) ? p2 : p; });
+    });
+  }
+  // Resolution chain: remembered / built-in map -> scheme name in the statement -> Yahoo fund name -> mfapi.in search.
+  function ensureMfCodes(force) {
+    if (!MFC || mfCodeJob) return mfCodeJob || Promise.resolve();
+    // 2.11.2: 0P0000XWAT (Yahoo: ICICI Prudential Large Cap Dir Gr) was mapped to Large & Mid Cap (120596) by mistake
+    var fx = 0; S.holdings.forEach(function (h) { if (h.type === 'mf' && MFC.fundKey(h) === '0P0000XWAT' && String(h.schemeCode) === '120596') { h.schemeCode = '120586'; h.name = 'ICICI Prudential Large Cap Fund (erstwhile Bluechip Fund) - Direct Plan - Growth'; fx = 1; } });
+    var mm = mfMap(); if (mm['0P0000XWAT'] && mm['0P0000XWAT'].code === '120596' && mm['0P0000XWAT'].via !== 'user') { delete mm['0P0000XWAT']; fx = 1; }
+    if (fx) { C.setMfMap(mm); save(); }
+    if (MFC.applyMap(S, mfMap())) save();
+    var todo = mfUnresolved(), codes = Object.keys(todo);
+    CACHE.msTry = CACHE.msTry || {};
+    codes = codes.filter(function (c) { var t = CACHE.msTry[c]; return force || !t || Date.now() - t.t > (t.fail || !t.name ? 30 * 60000 : 12 * 3600000); });
+    if (!codes.length) return Promise.resolve();
+    mfCodeJob = pool(codes, 2, function (code) {
+      var hName = (todo[code].filter(function (h) { return h.name && h.name.length > 6 && !MFC.isMsCode(h.name); })[0] || {}).name || '';
+      var isMs = MFC.isMsCode(code), yP = isMs ? msYahooName(code) : Promise.resolve('');
+      return yP.then(function (yName) {
+        CACHE.msTry[code] = { t: Date.now(), name: yName || hName };
+        var names = [hName, yName].filter(function (n, i, a) { return n && a.indexOf(n) === i; });
+        if (!names.length) { CACHE.msTry[code].fail = 1; return; }
+        var best = null;
+        return names.reduce(function (p, nm) {
+          return p.then(function () { if (best && best.sure) return; return msMatch(nm).then(function (r) { if (r && (!best || r.sure || r.score > best.score)) best = r; }); });
+        }, Promise.resolve()).then(function () {
+          if (!best) { CACHE.msTry[code].fail = 1; return; }
+          if (best.sure) rememberMfCode(code, best.schemeCode, best.schemeName, 'auto');
+          else CACHE.msTry[code].suggest = { code: best.schemeCode, name: best.schemeName };
+        });
+      }).catch(function () { CACHE.msTry[code] = { t: Date.now(), fail: 1 }; });
+    }).then(function () { mfCodeJob = null; saveCache(); save(); render(true); refreshAll(); }, function () { mfCodeJob = null; });
+    return mfCodeJob;
+  }
+  // pick the scheme for a fund code by hand (search mfapi.in); remembered for every holding / import with that code
+  function chooseMfScheme(key, after) {
+    var hint = (CACHE.msTry || {})[key] || {}, hs = S.holdings.filter(function (h) { return h.type === 'mf' && MFC.fundKey(h) === key; });
+    var label = /^N:/.test(key) ? (hs[0] && hs[0].name) || key.slice(2) : key, isMs = MFC.isMsCode(key);
+    openSheet((hs.some(function (h) { return h.schemeCode; }) ? 'Change scheme · ' : 'Which mutual fund is ') + label + (hs.some(function (h) { return h.schemeCode; }) ? '' : '?'), function (body) {
+      var cur = hs.filter(function (h) { return h.schemeCode; })[0];
+      var x = '<p class="hint" style="margin-top:0">' + (isMs ? 'Your broker lists this fund only by the code <b>' + esc(key) + '</b> (a Morningstar fund id). ' : 'Your broker statement does not give the AMFI scheme for <b>' + esc(label) + '</b>. ') + 'Pick the scheme once: the app remembers it, prices it by NAV and uses it for future imports.' + (hint.name ? ' Yahoo / statement name: <b>' + esc(hint.name) + '</b>.' : '') + (cur ? ' Now: <b>' + esc(cur.name) + '</b> (AMFI ' + esc(cur.schemeCode) + ').' : '') + '</p>';
+      if (hint.suggest) x += '<button type="button" class="btn block" id="ms_sug">Use: ' + esc(hint.suggest.name) + ' (AMFI ' + esc(hint.suggest.code) + ')</button>';
+      x += fld('Search scheme', inp('f_search', '', 'search', 'placeholder="e.g. HDFC Pharma Direct Growth" autocomplete="off"') + '<div id="f_results"></div>');
+      x += '<p class="hint">' + hs.length + ' holding' + (hs.length === 1 ? '' : 's') + ' with this fund: ' + esc(hs.map(function (h) { return folderPathOf(h.memberId) + ' · ' + C.fmtNum(h.units, 3) + ' units'; }).join('; ')) + '</p>';
+      body.innerHTML = x;
+      var done = function (code, name) { rememberMfCode(key, code, name, 'user'); save(); closeTop(); toast('Saved: ' + label + ' = ' + name); render(true); refreshAll(); if (after) after(); };
+      var sb = $('#ms_sug', body); if (sb) sb.onclick = function () { done(hint.suggest.code, hint.suggest.name); };
+      bindSearch(body, function (q) {
+        return mfSearchText(q).then(function (t) { return JSON.parse(t).slice(0, 40).map(function (r) { return { title: r.schemeName, sub: 'AMFI ' + r.schemeCode, data: r }; }); });
+      }, function (r) { done(String(r.schemeCode), r.schemeName); });
+      var si = $('#f_search', body), sq = hint.name || (hs[0] && !MFC.isMsCode(hs[0].name) ? hs[0].name : '');
+      if (si && sq) { si.value = MFC.searchQuery(sq); si.oninput(); }
+    }, '', { size: 'form' });
+  }
+  function mfMigNoticeHtml() {
+    var mg = S.settings.mfMig210;
+    if (!mg || !mg.n || mg.seen) return '';
+    var un = Object.keys(mfUnresolved()).length;
+    return '<div class="card soft span2 mig-card"><b>🔁 ' + mg.n + ' mutual fund' + (mg.n === 1 ? ' was' : 's were') + ' listed as stocks</b><div class="hint">Your broker statement (Angel One) shows funds by a code such as 0P0001RK6R. ' + (mg.n === 1 ? 'It is' : 'They are') + ' now under Mutual funds, priced by NAV, and no longer in “Not trading”.' + (un ? ' ' + un + ' still need' + (un === 1 ? 's' : '') + ' the scheme picked: tap it below.' : '') + '</div><div class="row gap mt"><button type="button" class="btn sm" data-act="migok">OK</button><button type="button" class="btn sm ghost" data-act="migundo">Undo</button></div></div>';
+  }
+  function bindMigNotice(el) {
+    $$('[data-act="migok"]', el).forEach(function (b) { b.onclick = function () { S.settings.mfMig210.seen = 1; save(); render(true); }; });
+    $$('[data-act="migundo"]', el).forEach(function (b) { b.onclick = undoMfMigration; });
+  }
+  function undoMfMigration() {
+    var mg = S.settings.mfMig210 || {}, prev = null;
+    try { prev = JSON.parse(localStorage.getItem(STATE_KEY + '_premf') || 'null'); } catch (e) { }
+    if (prev && prev.length) {
+      return confirmBox('Put the ' + prev.length + ' fund(s) back under Stocks, as they were before they were moved? Nothing else changes, and the app will not move them again.', function () {
+        var byId = {}; prev.forEach(function (h) { byId[h.id] = h; });
+        var seen = {};
+        S.holdings = S.holdings.map(function (h) { if (byId[h.id]) { seen[h.id] = 1; var o = byId[h.id]; o.keepStock = 1; return o; } return h; });
+        prev.forEach(function (h) { if (!seen[h.id] && (mg.dropped || []).indexOf(h.id) >= 0) { h.keepStock = 1; S.holdings.push(h); } });
+        S.settings.mfMig210 = { undone: Date.now(), n: 0 }; S.settings.mfKeep210 = 1;
+        try { localStorage.removeItem(STATE_KEY + '_premf'); } catch (e) { }
+        save(); render(); toast('Undone: funds are back under Stocks');
+      });
+    }
+    var raw = null; try { raw = localStorage.getItem(STATE_KEY + '_pre210'); } catch (e) { }
+    if (!raw) return toast('No copy from before the move was found');
+    confirmBox('Put the ' + (mg.n || '') + ' fund(s) back under Stocks, exactly as before ' + (mg.at ? fmtTime(mg.at) : 'the update') + '? Other changes made since then are undone too.', function () {
+      try {
+        var old = C.migrate(JSON.parse(raw));
+        old.settings.mfMig210 = { undone: Date.now(), n: 0 }; old.settings.mfKeep210 = 1;
+        old.holdings.forEach(function (h) { if (MFC.stockIsMf(h)) h.keepStock = 1; });
+        old.mfCodeMap = S.mfCodeMap;
+        S = old; save(); render(); renderDrawerScope(); toast('Undone: funds are back under Stocks');
+      } catch (e) { toast('Could not undo: ' + e.message); }
+    });
+  }
+
+  // ======================= 2.10.0: Downloads (every statement and report as a colourful PDF) =======================
+  var dlScope = null, pdfLibP = null;
+  function loadScript(src) { return new Promise(function (res, rej) { var s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = function () { rej(new Error('Could not load ' + src)); }; document.head.appendChild(s); }); }
+  function ensurePdfLib() {
+    if (window.jspdf && window.jspdf.jsPDF && window.jspdf.jsPDF.API.autoTable && window.DUGAR_PDF_FONTS) return Promise.resolve();
+    if (!pdfLibP) pdfLibP = loadScript('lib/jspdf.umd.min.js').then(function () { return loadScript('lib/jspdf.plugin.autotable.min.js'); }).then(function () { return window.DUGAR_PDF_FONTS ? null : loadScript('lib/pdf-fonts.js'); })
+      .catch(function (e) { pdfLibP = null; throw e; });
+    return pdfLibP;
+  }
+  function dlScopeVal() {
+    if (!dlScope) dlScope = memberFilter ? { type: 'folder', id: memberFilter } : (personFilter ? { type: 'person', id: personFilter } : { type: 'family' });
+    if (dlScope.type === 'person' && !person(dlScope.id)) dlScope = { type: 'family' };
+    if (dlScope.type === 'folder' && !member(dlScope.id)) dlScope = { type: 'family' };
+    return dlScope;
+  }
+  function pdfEnv(withDocs) {
+    var dp = withDocs && window.Vault ? Vault.listDocs().then(function (l) { return l.map(function (d) { return { id: d.id, name: d.name, type: d.type, size: d.size, personId: d.personId, holdingId: d.holdingId, folder: d.folder, added: d.added, trashAt: d.trashAt }; }); }).catch(function () { return []; }) : Promise.resolve([]);
+    return dp.then(function (docs) {
+      return {
+        S: S, quotes: CACHE.quotes, navs: CACHE.navs, stats: CACHE.stats || {}, vol3m: CACHE.vol3m || {}, avgVol: CACHE.avgVol || {}, refreshed: !!CACHE.lastRefresh,
+        events: CACHE.events ? evList() : null, dividends: divIncome(), now: Date.now(), docs: docs,
+        folderLabel: function (mid) { var m = member(mid); return m ? folderLabel(m) : 'No folder'; },
+        sectorOf: function (ys, sym) { return sectorOf(ys, sym); },
+        insights: function (ids) { return A.insights(S, ctxFull(), { memberIds: ids || undefined, events: evList(), dividends: divIncome() }); }
+      };
+    });
+  }
+  function pdfColors() { var cs = getComputedStyle(document.documentElement); return { accent: cs.getPropertyValue('--accent').trim(), accent2: cs.getPropertyValue('--accent2').trim() }; }
+  function canShareFiles() { try { return !!(navigator.canShare && navigator.canShare({ files: [new File(['x'], 'x.pdf', { type: 'application/pdf' })] })); } catch (e) { return false; } }
+  function shareOrSave(blob, name, mime, share) {
+    if (share && canShareFiles()) {
+      var f = new File([blob], name, { type: mime });
+      return navigator.share({ files: [f], title: name }).catch(function (e) { if (e && e.name !== 'AbortError') { downloadBlob(blob, name); toast('Saved ' + name); } });
+    }
+    downloadBlob(blob, name); toast('⬇ Saved ' + name + ' (Downloads folder)');
+    return Promise.resolve();
+  }
+  // items: catalog entries; mode: 'one' | 'combined' | 'zip'
+  function makePdf(items, mode, share, includeCharts) {
+    var sens = items.some(function (i) { return i.sensitive; });
+    var go = function () {
+      toast('Making PDF' + (items.length > 1 ? 's (' + items.length + ')' : '') + '…');
+      ensurePdfLib().then(function () { return pdfEnv(items.some(function (i) { return i.id === 'docs'; })); }).then(function (env) {
+        var sc = dlScopeVal(), fresh = PdfDocs.catalog(env, sc), byId = {}; fresh.forEach(function (f) { byId[f.id] = f; });
+        var docs = items.map(function (i) { return (byId[i.id] || i).build(); }).filter(Boolean), col = pdfColors(), o = { accent: col.accent, accent2: col.accent2, now: env.now, includeCharts: includeCharts !== false };
+        var who = PdfDocs.scopeName(env, sc).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''), day = isoDay(new Date());
+        if (mode === 'zip') {
+          var files = docs.map(function (d, i) { return { name: ('0' + (i + 1)).slice(-2) + '-' + d.file, data: PdfDocs.toBytes([d], o) }; });
+          return shareOrSave(new Blob([PdfDocs.zip(files)], { type: 'application/zip' }), 'Dugar-Portfolio-' + who + '-' + day + '.zip', 'application/zip', share);
+        }
+        var name = mode === 'combined' ? 'Dugar-Portfolio-all-' + who + '-' + day + '.pdf' : docs[0].file;
+        return shareOrSave(PdfDocs.toBlob(docs, o), name, 'application/pdf', share);
+      }).catch(function (e) { toast('Could not make the PDF: ' + e.message); });
+    };
+    if (sens) requirePin('Downloads include PAN, Aadhaar and bank details (masked).', go); else go();
+  }
+  function makeExcel(items) {
+    var sens = items.some(function (i) { return i.sensitive; });
+    var go = function () {
+      if (!window.XLSX || !XLSX.utils || !XLSX.writeFile) { toast('Excel export is unavailable: spreadsheet library did not load.'); return; }
+      toast('Building Excel workbook…');
+      pdfEnv(items.some(function (i) { return i.id === 'docs'; })).then(function (env) {
+        var sc = dlScopeVal(), fresh = PdfDocs.catalog(env, sc), byId = {};
+        fresh.forEach(function (f) { byId[f.id] = f; });
+        var docs = items.map(function (i) { return (byId[i.id] || i).build(); }).filter(Boolean);
+        var sheets = PdfDocs.excelSheets(docs), wb = XLSX.utils.book_new(), names = {};
+        sheets.forEach(function (sheet, i) {
+          var baseName = String(sheet.name || ('Export ' + (i + 1))).replace(/[\\/?*:[\]]/g, ' ').replace(/^'+|'+$/g, '').trim().slice(0, 31) || ('Export ' + (i + 1));
+          var name = baseName, suffix = 2;
+          while (names[name]) { var tail = ' ' + suffix++; name = baseName.slice(0, 31 - tail.length) + tail; }
+          names[name] = true;
+          XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(sheet.rows), name);
+        });
+        var who = PdfDocs.scopeName(env, sc).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''), day = isoDay(new Date());
+        XLSX.writeFile(wb, 'Dugar-Portfolio-' + who + '-' + day + '.xlsx');
+        toast('Excel workbook saved');
+      }).catch(function (e) { toast('Could not make the Excel workbook: ' + e.message); });
+    };
+    if (sens) requirePin('Portfolio export contains personal and financial data (IDs masked).', go); else go();
+  }
+  function renderDownloads(el) {
+    var sc = dlScopeVal(), share = canShareFiles();
+    var env0 = { S: S, quotes: CACHE.quotes, navs: CACHE.navs, stats: CACHE.stats || {}, now: Date.now(), folderLabel: function (mid) { var m = member(mid); return m ? folderLabel(m) : 'No folder'; } };
+    var items = PdfDocs.catalog(env0, sc);
+    var opts = '<option value="family">👪 Whole family</option>' + (S.persons || []).map(function (p) {
+      var fs = personFolders(p.id); if (!fs.length && !(p.profile && Object.keys(p.profile).length)) return '';
+      return '<optgroup label="' + esc(p.name) + '"><option value="person:' + esc(p.id) + '"' + (sc.type === 'person' && sc.id === p.id ? ' selected' : '') + '>👤 ' + esc(p.name) + ' (all sub-folders)</option>' + fs.map(function (m) { return '<option value="folder:' + esc(m.id) + '"' + (sc.type === 'folder' && sc.id === m.id ? ' selected' : '') + '>📁 ' + esc(folderLabel(m)) + '</option>'; }).join('') + '</optgroup>';
+    }).join('');
+    var x = '<div class="card hero dl-hero"><div class="lbl">Downloads · PDF and Excel, made on this phone</div><div class="big">' + items.length + ' documents</div><div class="hint" style="color:rgba(255,255,255,.85)">Detailed profiles, statements (with folio numbers) and every report. Nothing is uploaded.</div>' +
+      '<div class="field mt"><label style="color:#fff">For</label><select id="dl_scope">' + opts + '</select></div>' +
+      '<label class="dl-chart-toggle"><input type="checkbox" id="dl_charts" checked><span>Include charts where available <small>(turn off for data-only PDFs)</small></span></label>' +
+      '<div class="row gap wrap mt"><button type="button" class="btn grow dl-all" id="dl_all">⬇ Download all · one PDF</button><button type="button" class="btn ghost grow dl-zip" id="dl_zip">🗜 All as ZIP (separate PDFs)</button><button type="button" class="btn ghost grow" id="dl_excel">📊 Excel workbook</button>' + (share ? '<button type="button" class="btn ghost grow dl-zip" id="dl_share">📤 Share all</button>' : '') + '</div></div>';
+    var groups = {}, order = [];
+    items.forEach(function (it) { if (!groups[it.group]) { groups[it.group] = []; order.push(it.group); } groups[it.group].push(it); });
+    var gi = { Profiles: '🪪', Statements: '📑', Reports: '📊', Documents: '📁' };
+    order.forEach(function (g) {
+      x += '<div class="section-title">' + gi[g] + ' ' + esc(g) + '</div><div class="card dl-list">' + groups[g].map(function (it) {
+        return '<div class="dl-row"><span class="dl-ic">📄</span><span class="grow"><b>' + esc(it.title) + (it.sensitive ? ' <span class="badge">🔒 PIN</span>' : '') + '</b><small>' + esc(it.desc) + '</small></span>' +
+          '<span class="dl-btns"><button type="button" class="btn sm" data-dl="' + esc(it.id) + '" aria-label="Download ' + esc(it.title) + '">⬇ PDF</button>' + (share ? '<button type="button" class="icon-btn sm" data-dls="' + esc(it.id) + '" aria-label="Share">📤</button>' : '') + '</span></div>';
+      }).join('') + '</div>';
+    });
+    x += '<p class="hint">Charts are available in the whole-family, all-holdings and net-worth PDFs; turn the option off for data-only PDFs. Excel creates a workbook with a separate sheet for each selected document or report. PAN, Aadhaar, bank account, client and DP numbers stay masked. Values use the prices and NAVs last loaded: tap ⟳ first for today\'s.</p>';
+    el.innerHTML = x;
+    var byId = {}; items.forEach(function (it) { byId[it.id] = it; });
+    $('#dl_scope', el).onchange = function () { var v = this.value, i = v.indexOf(':'); dlScope = i < 0 ? { type: 'family' } : { type: v.slice(0, i), id: v.slice(i + 1) }; render(true); };
+    var includeCharts = function () { return $('#dl_charts', el).checked; };
+    $$('[data-dl]', el).forEach(function (b) { b.onclick = function () { makePdf([byId[b.getAttribute('data-dl')]], 'one', false, includeCharts()); }; });
+    $$('[data-dls]', el).forEach(function (b) { b.onclick = function () { makePdf([byId[b.getAttribute('data-dls')]], 'one', true, includeCharts()); }; });
+    $('#dl_all', el).onclick = function () { makePdf(items, 'combined', false, includeCharts()); };
+    $('#dl_zip', el).onclick = function () { makePdf(items, 'zip', false, includeCharts()); };
+    $('#dl_excel', el).onclick = function () { makeExcel(items); };
+    var sh = $('#dl_share', el); if (sh) sh.onclick = function () { makePdf(items, 'combined', true, includeCharts()); };
+  }
+  function mfPickHtml() {
+    var un = mfUnresolved(), ks = Object.keys(un); if (!ks.length) return '';
+    return '<div class="card span2 mf-confirm" style="border:2px solid var(--accent,#f59e0b)"><h3 style="margin:0 0 6px">🔎 Funds to confirm <span class="muted small">' + ks.length + '</span></h3><div class="hint" style="margin-bottom:6px">Your broker shows ' + (ks.length === 1 ? 'this mutual fund' : 'these mutual funds') + ' only by a code. Pick the scheme once (search by name) and the app remembers it and prices it by NAV. Until then it is valued at the statement price.</div>' + ks.map(function (k) {
+      var hs = un[k], tr = (CACHE.msTry || {})[k] || {}, nm = (hs[0].name && !MFC.isMsCode(hs[0].name) ? hs[0].name : '') || tr.name || '';
+      return '<div class="list-item"><div class="grow"><div class="li-title">' + esc(nm || 'Fund ' + k) + '</div><div class="li-sub">' + esc(/^N:/.test(k) ? 'no scheme code' : k) + ' · ' + hs.length + ' holding' + (hs.length === 1 ? '' : 's') + (tr.suggest ? ' · maybe ' + esc(tr.suggest.name) : '') + '</div></div>' + (tr.suggest ? '<button type="button" class="btn sm" data-msuse="' + esc(k) + '">Use</button> ' : '') + '<button type="button" class="btn sm' + (tr.suggest ? ' ghost' : '') + '" data-mspick="' + esc(k) + '">🔎 Search</button></div>';
+    }).join('') + '</div>';
+  }
   window.__app = { secure: function () { return window.Secure; }, live: function () { return LIVE; }, setCls: function (c) { setClsFilter(c); }, sectorOf: function (ys, sym) { return sectorOf(ys, sym); }, appLocked: function () { return appLocked; }, unlockKeys: function (cb) { unlockKeys(cb); }, state: function () { return S; }, openForm: function (t, h) { openForm(t, h); }, refreshAll: refreshAll, httpGet: httpGet, exchangeQuote: exchangeQuote, EX: EX, setScope: setScope, setTab: function (t) { setTab(t); }, openProfile: function (id) { openProfile(id); }, openSyncPreview: openSyncPreview, openPreview: function (r) { openPreview(r); }, openStockSheet: function (id, o) { openStockSheet(id, o); }, setHoldView: function (v) { S.settings.holdView = v; render(); }, cache: function () { return CACHE; } };
   Object.assign(window.__app, { openAccountsCheck: function (pid) { openAccountsCheck(pid); }, openManageProfiles: function () { openManageProfiles(); }, addProfile: function () { addProfileForm(); }, audit: function () { return accountsAudit(true); }, undoLast: function (q) { undoLast(q); }, snaps: function () { return snapList().map(function (r) { return r.label; }); }, editSubFolder: function (id) { editSubFolder(id); }, deleteProfile: function (id) { deleteProfileFlow(id); }, deleteFolder: function (id) { deleteFolderFlow(id); }, moveHoldings: function (id) { moveHoldingsFlow(id); }, folderLabel: function (id) { return folderLabel(member(id)); } });
+  Object.assign(window.__app, { makePdf: function (ids, mode) { var env0 = { S: S, quotes: CACHE.quotes, navs: CACHE.navs, now: Date.now() }; var it = PdfDocs.catalog(env0, dlScopeVal()).filter(function (x) { return ids.indexOf(x.id) >= 0; }); makePdf(it, mode || 'one'); }, pdfBlob: function (ids, scope) { return ensurePdfLib().then(function () { return pdfEnv(true); }).then(function (env) { var c = PdfDocs.catalog(env, scope || { type: 'family' }).filter(function (x) { return ids.indexOf(x.id) >= 0; }); var col = pdfColors(); return PdfDocs.toBlob(c.map(function (x) { return x.build(); }), { accent: col.accent, accent2: col.accent2 }); }); }, setDlScope: function (s) { dlScope = s; }, ensureMfCodes: ensureMfCodes, chooseMfScheme: chooseMfScheme });
   Object.assign(window.__app, { openNotTrading: function () { openNotTrading(); }, openRenewedFd: function (id) { openRenewedFd(id); }, goDest: function (id) { goDest(id); }, pinToPanel: function (id) { pinToPanel(id); }, navDests: function () { return navDests(); } });
   Object.assign(window.__app, { openOrganise: function () { openOrganise(); }, scopeActions: function (v) { scopeActions(v); }, undoOrganise: function () { undoLast(); }, openAppearance: function () { openAppearance(); }, suggestions: function () { return organiseSuggestions(); }, drawerEdit: function (on) { drawerEdit = !!on; renderDrawerScope(); } });
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();

@@ -65,7 +65,14 @@
     ctx.clearRect(0, 0, w, h);
     if (!series || series.length < 2) {
       ctx.fillStyle = cssVar('--muted'); ctx.font = '13px system-ui'; ctx.textAlign = 'center';
-      ctx.fillText(opts.empty || 'No chart data', w / 2, h / 2); return;
+      // 2.19.6: opts.loading = a chart is on its way (faint baseline + text), otherwise "No chart data"
+      if (opts.loading) {
+        ctx.strokeStyle = cssVar('--line'); ctx.lineWidth = 1; ctx.setLineDash([4, 4]);
+        ctx.beginPath(); ctx.moveTo(pad.l, h * 0.62); ctx.lineTo(w - pad.r, h * 0.62); ctx.stroke(); ctx.setLineDash([]);
+      }
+      canvas.ontouchstart = canvas.ontouchmove = canvas.ontouchend = canvas.onmousemove = canvas.onmouseleave = null;
+      if (opts.tip) opts.tip.textContent = '';
+      ctx.fillText(opts.empty || (opts.loading ? 'Loading chart…' : 'No chart data'), w / 2, h / 2); return;
     }
     var xs = series.map(function (p) { return p[0]; }), ys = series.map(function (p) { return p[1]; });
     var minY = Math.min.apply(null, ys), maxY = Math.max.apply(null, ys);

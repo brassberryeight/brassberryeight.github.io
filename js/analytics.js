@@ -79,7 +79,7 @@
         a = by[ys] = {
           ys: ys, symbol: r.h.symbol, label: C.stockLabel(r.h), isin: r.h.isin || '', exchange: r.h.exchange || 'NSE', name: r.name, qty: 0, invested: 0, value: 0, pnl: 0, dayChange: 0, cost: 0,
           price: r.m.price, prevClose: r.m.prevClose, hasPrice: r.m.hasPrice, priceSource: r.m.priceSource,
-          dayPct: r.m.hasPrice ? r.dayChangePct : NaN,
+          dayPct: r.m.hasPrice && r.m.dayKnown !== false ? r.dayChangePct : NaN, // 2.14.5: no previous close / implausible move -> unknown (not an advance, decline or unchanged)
           dayHigh: q.dayHigh, dayLow: q.dayLow, volume: q.volume,
           high52: fin(q.high52) ? q.high52 : st.high52, low52: fin(q.low52) ? q.low52 : st.low52,
           ath: st.ath, atl: st.atl, athDate: st.athDate, atlDate: st.atlDate, athClose: st.athClose,
@@ -118,10 +118,13 @@
     return n ? l.slice(0, n) : l;
   }
 
+  var VOL_SHOCK = 2; // 2.11.0: 'volume shocker' = today's volume at least 2x the 3-month average
   var NEAR = 5; // % band for "near 52w / all-time high or low"
-  function buildReports(rows, quotes, stats, n) {
+  function buildReports(rows, quotes, stats, n, avgVols) {
     n = n || 15;
     var agg = aggregateStocks(rows, quotes, stats);
+    // 2.11.0: today's volume against the average daily volume of the previous ~3 months (Yahoo daily bars)
+    agg.forEach(function (a) { var v = (avgVols || {})[a.ys]; a.avgVol = v && v.avg > 0 ? v.avg : NaN; a.volX = fin(a.volume) && a.volume > 0 && fin(a.avgVol) ? a.volume / a.avgVol : NaN; });
     var priced = function (a) { return a.hasPrice && a.priceSource !== 'cost'; };
     var R = {
       stocks: agg,
@@ -137,7 +140,9 @@
       farFromAth: topBy(agg, 'fromAth', 'asc', n),
       nonPerformers: topBy(agg, 'pnlPct', 'asc', 0, function (a) { return priced(a) && !a.short && a.pnl < 0; }),
       below52l: topBy(agg, 'from52l', 'asc', 0, function (a) { return priced(a) && a.from52l <= 2; }),
-      biggest: topBy(agg, 'value', 'desc', n)
+      biggest: topBy(agg, 'value', 'desc', n),
+      volShock: topBy(agg, 'volX', 'desc', 0, function (a) { return a.volX >= VOL_SHOCK; }),
+      volVsAvg: topBy(agg, 'volX', 'desc', 0)
     };
     return R;
   }
@@ -406,6 +411,21 @@
     else if (j && j.chart && j.chart.result) one(null, j.chart.result[0]);
     return out;
   }
+  // 2.11.0: Yahoo spark / chart range=3mo interval=1d -> { SYM: { avg: average daily volume of the earlier bars (today left out), bars } }
+  function parseAvgVolume(json) {
+    var j = typeof json === 'string' ? JSON.parse(json) : json, out = {};
+    function one(sym, c) {
+      if (!c) return;
+      var vol = (c.indicators && c.indicators.quote && c.indicators.quote[0] && c.indicators.quote[0].volume) || null;
+      if (!Array.isArray(vol)) return;
+      var v = vol.filter(function (x) { return fin(x); }); if (v.length > 1) v = v.slice(0, -1);
+      var sum = v.reduce(function (s, x) { return s + x; }, 0);
+      out[sym || (c.meta && c.meta.symbol)] = { avg: v.length ? sum / v.length : NaN, bars: v.length };
+    }
+    if (j && j.spark && j.spark.result) j.spark.result.forEach(function (r) { one(r.symbol, r.response && r.response[0]); });
+    else if (j && j.chart && j.chart.result) one(null, j.chart.result[0]);
+    return out;
+  }
   var NT_DAYS = 90;
   // rows: summarize rows ; quotes: CACHE.quotes ; vols: { ys: {sum, bars} } ; opts.refreshed: prices were loaded at least once
   // Returns [{ row, ys, reasons: [{ k: 'noprice'|'status'|'old'|'novol', text }] }]
@@ -446,7 +466,7 @@
   }
 
   var A = {
-    newListings: newListings, parseVolume3m: parseVolume3m, notTrading: notTrading, volumeCandidates: volumeCandidates, NT_DAYS: NT_DAYS,
+    newListings: newListings, parseVolume3m: parseVolume3m, parseAvgVolume: parseAvgVolume, VOL_SHOCK: VOL_SHOCK, notTrading: notTrading, volumeCandidates: volumeCandidates, NT_DAYS: NT_DAYS,
     parseSparkStats: parseSparkStats, aggregateStocks: aggregateStocks, buildReports: buildReports, portfolioTable: portfolioTable,
     parseNseDate: parseNseDate, nseDateParam: nseDateParam, dividendAmount: dividendAmount, actionType: actionType,
     parseNseActions: parseNseActions, parseNseEvents: parseNseEvents, dedupeEvents: dedupeEvents, dividendIncome: dividendIncome,
