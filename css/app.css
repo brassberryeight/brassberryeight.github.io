@@ -2863,3 +2863,14 @@ html.dark .mf-stars .st.h { background: linear-gradient(90deg, #f2a900 50%, rgba
 .cdl-list { margin: 8px 0; padding-left: 18px; }
 .cdl-list li { margin: 0 0 8px; line-height: 1.4; }
 .cdl-list code { white-space: normal; word-break: break-word; }
+
+/* ================= 3.12 ================= */
+/* Home "sorted by % change" rows: line 1 name · bar · %, line 2 value · LTP (NAV for funds) · today's ₹ gain (overall ₹ P&L in Overall mode) */
+.cols-list > .col-row.cr2.tm-cell { grid-template-columns: minmax(0, 34%) minmax(0, 1fr) minmax(64px, auto); row-gap: 3px; column-gap: 10px; }
+.col-row.cr2 .cr-2 { grid-column: 1 / -1; display: flex; align-items: baseline; justify-content: space-between; gap: 10px; min-width: 0; }
+.col-row.cr2 .cr-s { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12px; font-weight: 500; }
+.col-row.cr2 .cr-ltp { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.col-row.cr2 .cr-a { flex: 0 0 auto; white-space: nowrap; font-size: 12.5px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.col-row.cr2 .cr-a.muted { color: var(--muted); font-weight: 500; }
+/* the floating + sits over the right edge of the screen: let the last rows scroll clear of it on phones */
+@media (max-width: 760px) { .cols-list { padding-bottom: 72px; } }

@@ -16,12 +16,12 @@ var verNewer = new Function(src + '; return verNewer;')();
 check('3.10 is newer than 3.05 and every 3.01-3.09', function () {
   for (var i = 1; i <= 9; i++) assert.ok(verNewer('3.10', '3.0' + i), '3.10 vs 3.0' + i);
   assert.ok(!verNewer('3.05', '3.10')); assert.ok(!verNewer('3.10', '3.10'));
-  assert.ok(verNewer('3.11', '3.10')); assert.ok(verNewer('3.10', '2.21.0'));
+  assert.ok(verNewer('3.11', '3.10')); assert.ok(verNewer('3.12', '3.11')); assert.ok(verNewer('3.10', '2.21.0'));
 });
 check('update screen lists only releases newer than the installed 3.05', function () {
   var hist = JSON.parse(fs.readFileSync(path.join(root, 'version.json'), 'utf8')).history;
   var shown = hist.filter(function (h) { return verNewer(h.version, '3.05'); }).map(function (h) { return h.version; });
-  assert.deepStrictEqual(shown, ['3.11', '3.10']);
+  assert.deepStrictEqual(shown, ['3.12', '3.11', '3.10']);
 });
 check('APP_VERSION, sw.js VERSION and version.json agree', function () {
   var v = JSON.parse(fs.readFileSync(path.join(root, 'version.json'), 'utf8')).version;

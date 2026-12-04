@@ -4,6 +4,11 @@
 
 Family portfolio tracker (stocks, MFs, FDs, PPF/EPF/NPS…). Static PWA: all data stays in the browser on the device; optional account (2.9.0) keeps an encrypted copy in the user's own Google Drive (no server).
 
+## New in 3.12
+- Home's **sorted by % change** list (the heatmap card in Column style, Today / Overall P&L % and Stocks / All assets) now shows two lines per row: name, bar and % on the first; holding value · **LTP** and **today's gain in ₹** on the second. In *Overall P&L %* mode the ₹ figure is the overall P&L instead. Funds in *All assets* show their **NAV** in place of LTP.
+- Today's ₹ gain uses the same day-change rules as the rest of the app (`dayKnown`: a current quote / NAV with a real previous close, not stale, plausible move); when the previous close is unknown the row shows **—**, not ₹0. The ₹ values and the holding value blur under *Hide amounts*; LTP / NAV stays visible like on the Stocks screen.
+- On phones the list keeps extra space at the bottom so the last rows scroll clear of the floating **+** button. Rows from other column lists (family tiles, breadth) keep the one-line layout. Tests: `tests/heatcols.test.js`.
+
 ## New in 3.11
 - The app is now called **MarketView** (top bar, menu, Home banner, start screen, sign-in and install screens, PDF headers and footers, page title, manifest `name` / `short_name`).
 - *Settings › App name* has two fields, **App name** (default MarketView) and **Subtitle** (default Dugar Family), with Save and Reset to default. Values are kept in `S.settings.appName` / `S.settings.appSub` inside `fp_state_v1`, so they sync and back up with the other settings. `js/appname.js` (`AppName.get` / `toSettings`) trims them, caps them at 30 characters and falls back to the default when empty; only non-default values are stored.

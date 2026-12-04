@@ -1,9 +1,15 @@
 {
-  "version": "3.11",
+  "version": "3.12",
   "notes": [
-    "App is now called MarketView. Settings › App name lets you change the name and the line under it (Dugar Family)."
+    "Home % change list now shows each stock's LTP and today's gain in ₹ (overall P&L in ₹ in Overall mode)."
   ],
   "history": [
+    {
+      "version": "3.12",
+      "notes": [
+        "Home % change list now shows each stock's LTP and today's gain in ₹ (overall P&L in ₹ in Overall mode)."
+      ]
+    },
     {
       "version": "3.11",
       "notes": [

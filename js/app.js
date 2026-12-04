@@ -6,7 +6,8 @@
   var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
   var UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
   var STATE_KEY = 'fp_state_v1', CACHE_KEY = 'fp_cache_v1', AUTO_BACKUP_KEY = 'fp_state_v1_auto_backup';
-  var APP_VERSION = '3.11';
+  var APP_VERSION = '3.12';
+  // 3.12: Home 'sorted by % change' rows show LTP (NAV for funds) and today's ₹ gain (overall ₹ P&L in Overall mode)
   // 3.11: the name and the line under it come from Settings › App name (js/appname.js); before the state loads (sign-in,
   // lock screen) the last values shown on this device are read from the UI hint
   var APP_NAME = 'MarketView', APP_FAMILY = 'Dugar Family';
@@ -1217,7 +1218,12 @@
     box.innerHTML = '<div class="cols-head"><span>' + list.length + ' · sorted by % change</span>' + (tkey ? '<button type="button" class="cols-flip" title="Show as heatmap here">🔥 Heat</button>' : '') + '</div><div class="cols-list">' + list.map(function (it) {
       var key = it.pid ? ' data-tpid="' + esc(it.pid) + '"' : (it.hid ? ' data-thid="' + esc(it.hid) + '"' : ' data-sym="' + esc(it.ys) + '"');
       var p = isFinite(it.pct) ? it.pct : 0, w = Math.min(100, Math.abs(p) / max * 100);
-      return '<div class="col-row tm-cell"' + key + '><span class="cr-l">' + esc(it.label) + '<small>' + C.fmtShort(it.value) + '</small></span><span class="cr-bar"><i class="' + (p >= 0 ? 'up' : 'dn') + '" style="width:' + Math.max(2, w).toFixed(1) + '%"></i></span><b class="cr-v ' + cls(p) + '">' + (isFinite(it.pct) ? C.fmtPct(it.pct) : '—') + '</b></div>';
+      var bar = '<span class="cr-bar"><i class="' + (p >= 0 ? 'up' : 'dn') + '" style="width:' + Math.max(2, w).toFixed(1) + '%"></i></span>', pv = '<b class="cr-v ' + cls(p) + '">' + (isFinite(it.pct) ? C.fmtPct(it.pct) : '—') + '</b>';
+      if ('amt' in it) { // 3.12: two lines - name, bar, % / value · LTP (or NAV), today's ₹ gain (overall ₹ P&L in Overall mode)
+        var lt = it.ltpKind && isFinite(it.ltp) ? '<span class="cr-ltp">' + it.ltpKind + ' ' + (it.ltpKind === 'NAV' ? '₹' + C.fmtNum(it.ltp, it.ltp < 100 ? 4 : 2) : C.fmtINR(it.ltp)) + '</span>' : '';
+        return '<div class="col-row cr2 tm-cell"' + key + '><span class="cr-l">' + esc(it.label) + '</span>' + bar + pv + '<span class="cr-2"><span class="cr-s"><span data-amt>' + C.fmtShort(it.value) + '</span>' + (lt ? ' · ' + lt : '') + '</span><span class="cr-a ' + (isFinite(it.amt) ? cls(it.amt) : 'muted') + '"' + (isFinite(it.amt) ? ' data-amt' : '') + '>' + (isFinite(it.amt) ? moneyS(it.amt) : '—') + '</span></span></div>';
+      }
+      return '<div class="col-row tm-cell"' + key + '><span class="cr-l">' + esc(it.label) + '<small data-amt>' + C.fmtShort(it.value) + '</small></span>' + bar + pv + '</div>';
     }).join('') + '</div>';
     $$('.tm-cell', box).forEach(function (c) { c.onclick = function () { var pid = c.getAttribute('data-tpid'), hid = c.getAttribute('data-thid'); if (pid) setScope('person', pid); else if (hid) openHolding(hid); else openStockBySym(c.getAttribute('data-sym')); }; });
     var fl = $('.cols-flip', box); if (fl) fl.onclick = function (e) { e.stopPropagation(); styleOverride[tkey] = 'heat'; box.classList.remove('as-cols'); drawTreemap(box, items, cap); };
@@ -7186,15 +7192,20 @@
       rows.forEach(function (r) {
         if (scope === 'mf' && r.type !== 'mf') return; if (scope === 'fd' && r.type !== 'fd') return;
         if (r.type === 'stock' || !(r.value > 0)) return;
-        var pct = mode === 'day' ? (r.type === 'mf' && r.m.hasPrice ? r.dayChangePct : NaN) : r.pnlPct;
-        out.push({ hid: r.id, label: r.type === 'fd' ? (r.h.bank || 'FD') + ' FD' : r.name, value: r.value, pct: pct });
+        var dayOk = r.type === 'mf' && r.m.hasPrice && r.m.dayKnown !== false; // 3.12: no current NAV / previous NAV -> unknown, not 0
+        var pct = mode === 'day' ? (dayOk ? r.dayChangePct : NaN) : r.pnlPct;
+        // 3.12: column rows also show the NAV (funds) and today's ₹ change, or the overall ₹ P&L in Overall mode
+        var amt = mode === 'day' ? (dayOk ? r.dayChange : NaN) : (r.m.priceSource === 'cost' && r.type === 'mf' ? NaN : r.pnl);
+        out.push({ hid: r.id, label: r.type === 'fd' ? (r.h.bank || 'FD') + ' FD' : r.name, value: r.value, pct: pct, ltp: r.type === 'mf' && r.m.price > 0 ? r.m.price : NaN, ltpKind: r.type === 'mf' ? 'NAV' : '', amt: amt });
       });
     }
     if (scope === 'all' || scope === 'stocks') {
       A.aggregateStocks(rows, CACHE.quotes, CACHE.stats).forEach(function (a) {
         if (!(a.value > 0)) return;
         var pct = a.priceSource === 'cost' ? NaN : (mode === 'day' ? a.dayPct : (a.invested ? a.pnl / a.invested * 100 : NaN));
-        out.push({ ys: a.ys, label: a.label || a.symbol, value: a.value, pct: pct });
+        // 3.12: LTP + today's ₹ gain (qty x (price - prev close), summed over the family's rows; unknown day move -> '—')
+        var amt = a.priceSource === 'cost' ? NaN : (mode === 'day' ? (isFinite(a.dayPct) ? a.dayChange : NaN) : a.pnl);
+        out.push({ ys: a.ys, label: a.label || a.symbol, value: a.value, pct: pct, ltp: a.hasPrice && a.price > 0 ? a.price : NaN, ltpKind: 'LTP', amt: amt });
       });
     }
     return out.sort(function (a, b) { return b.value - a.value; }).slice(0, n || 80);
